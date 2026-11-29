@@ -6854,7 +6854,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K') && !document.querySelector('.rvm')) { e.preventDefault(); palette(); } });
 
   /* ---------- feedback notes: the team writes problems / improvements; copied as one block to paste to the developer ---------- */
-  const VER = 'v70';
+  const VER = 'v71';
   const FB = { notes: [], errs: [], who: '' };
   const stamp = d => { const p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
   const logErr = m => { m = String(m || '').slice(0, 300); if (!m) return; FB.errs.push(`${stamp(new Date())} ${m}`); FB.errs = FB.errs.slice(-15); DB.set('fbErrs', FB.errs); };
@@ -6913,7 +6913,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v70';
+const SE_VER = 'v71';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -7515,7 +7515,44 @@ html .brand>div:last-child{display:flex;flex-direction:column;line-height:1.15}
 html .brand small{display:block!important;font-size:.68rem!important;color:var(--mut)!important;letter-spacing:.02em;margin-top:1px}
 html #busy .spin{z-index:2}
 html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text-transform:uppercase;letter-spacing:.07em!important;font-weight:600}
-@media(max-width:1000px){.plk{display:none}html main{padding:18px 16px 60px!important}html #side{height:auto!important;position:static!important;background:var(--card)!important}.plfoot{display:none}html #tabs button{padding-left:10px!important}html #tabs button.on::before{display:none}}
+/* narrow window (laptop split screen, tablet): sidebar becomes a drawer opened with the menu button */
+.plfoot .rvpill{position:static!important;box-shadow:none!important;border-radius:8px!important;font-size:.76rem!important;padding:7px 10px!important;background:var(--card)!important;border:1px solid var(--line)!important;line-height:1.35}
+.plfoot .rvpill b{font-weight:600}
+@media(max-width:1100px){
+  html .shell{display:block!important;grid-template-columns:none!important}
+  html #side{position:fixed!important;top:56px!important;left:0;bottom:0;height:auto!important;width:min(300px,86vw);z-index:70;border-right:1px solid var(--line)!important;border-bottom:0!important;background:var(--bg)!important;overflow:auto!important;padding:10px 10px 24px!important;display:flex!important;flex-direction:column;transform:translateX(-102%);visibility:hidden;box-shadow:none;transition:transform .22s var(--ease),visibility .22s!important}
+  body.plnav #side{transform:none;visibility:visible;box-shadow:var(--sh3)}
+  body.plnav::before{content:"";position:fixed;inset:56px 0 0 0;z-index:65;background:color-mix(in srgb,#0b0d10 32%,transparent);animation:plfade .15s both!important}
+  html #tabs{display:block!important;gap:0!important}
+  html #tabs .grp{display:flex!important}
+  html #tabs .gbody{display:block!important}html #tabs .gbody.closed{display:none!important}
+  html #tabs button{width:100%!important;white-space:normal!important;display:flex!important}
+  html #tabs button.on{box-shadow:var(--sh1),0 0 0 1px var(--line)!important}
+  html #tabs button.on::before{display:block}
+  .plfoot{display:grid}
+  body.plmin .shell{grid-template-columns:none!important}body.plmin #side{padding:10px 10px 24px!important;border-right:1px solid var(--line)!important}
+  html main{padding:20px 20px 70px!important;max-width:none!important}
+  .plk{width:34px;flex:none;margin:0 auto 0 12px;padding:0;justify-content:center}.plk span,.plk kbd{display:none}
+  html .tlb{padding:0 8px!important}
+  html .hero2{flex-direction:column;align-items:stretch!important;gap:18px!important}
+  html .flow{flex-wrap:wrap;gap:8px!important}html .flow em{display:none}html .step{flex:1 1 180px;min-width:0!important}
+  html .kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  html .ov2{grid-template-columns:1fr!important}
+  html #ptitle h2{font-size:1.3rem!important}
+}
+@media(max-width:760px){
+  #tlb{display:none!important}
+  html .top{gap:4px!important;padding:0 10px 0 6px!important}
+  html .brand small,html .ver{display:none!important}
+  #fbb{display:none!important}
+  html .tlb{max-width:120px}
+  html main{padding:16px 14px 70px!important}
+  html .card{padding:16px!important}
+  html .kpis{grid-template-columns:1fr!important}
+  html .drop.hero .hsub{display:none!important}
+  html .stats .stat{flex:1 1 130px}
+}
+@media(max-width:440px){html .thm{display:none!important}html .brand b{font-size:.88rem!important}}
 @media print{.top,#side,#drop,#chips,#toasts,.pltop,.upd,[data-rv],.tlp,.actions,.btn{display:none!important}html .shell{display:block!important}html main{padding:0!important;max-width:none!important}html body{background:#fff!important}html .card{box-shadow:none!important;break-inside:avoid;border-color:#ccc!important}html .scroll{max-height:none!important;overflow:visible!important}html .t th{background:#f2f2f2!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 @media(prefers-reduced-motion:reduce){.plin,.plp,.plp>.box,.toast{animation:none!important}}`;
   document.head.appendChild(css);
@@ -7523,7 +7560,7 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
   /* ---------- top bar: sidebar toggle, search, theme icons ---------- */
   const top = document.querySelector('.top'), brand = top && top.querySelector('.brand');
   if (brand && !document.querySelector('.plsb')) {
-    brand.insertAdjacentHTML('beforebegin', `<button class="plsb" data-pl="side" title="Hide / show the sidebar  [">${ico('side', 18)}</button>`);
+    brand.insertAdjacentHTML('beforebegin', `<button class="plsb" data-pl="side" title="Menu  [" aria-label="Menu">${ico('side', 18)}</button>`);
     brand.insertAdjacentHTML('afterend', `<button class="plk" data-pl="k">${ico('search')}<span>Search pages, vouchers, actions…</span><kbd>${MOD}</kbd><kbd>K</kbd></button>`);
   }
   const thm = document.getElementById('thm');
@@ -7534,6 +7571,8 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
   const bs = brand && brand.querySelector('small'); if (bs) bs.textContent = 'NSS IT Solution · GO HUB';
   document.querySelectorAll('link[rel~="icon"]').forEach(l => l.remove());
   const fav = document.createElement('link'); fav.rel = 'icon'; fav.type = 'image/svg+xml'; fav.href = 'data:image/svg+xml,' + encodeURIComponent(LOGO(64).replace('aria-hidden="true"', 'xmlns="http://www.w3.org/2000/svg"')); document.head.appendChild(fav);
+  const narrow = () => window.matchMedia('(max-width:1100px)').matches;
+  const toggleSide = () => narrow() ? document.body.classList.toggle('plnav') : setMin(!document.body.classList.contains('plmin'));
   const setMin = on => { document.body.classList.toggle('plmin', on); LS.set('pl.min', on); };
   setMin(!!LS.get('pl.min', false));
 
@@ -7543,8 +7582,11 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
     tabs.querySelectorAll('.grp[data-g]').forEach(g => { const s = g.querySelector('span'); if (s && !s.querySelector('.pi')) s.insertAdjacentHTML('afterbegin', ico(g.dataset.g)); });
     tabs.querySelectorAll('button.home .tn').forEach(t => { if (!t.querySelector('.pi')) t.insertAdjacentHTML('afterbegin', ico('home')); });
     const side = document.getElementById('side');
-    if (side && !side.querySelector('.plfoot')) side.insertAdjacentHTML('beforeend', `<div class="plfoot"><div><span class="plloc"><i></i>Runs locally · nothing uploaded</span></div><div><button data-act="masent">Check sent emails</button><span>Outlook</span></div><div><button data-pl="keys">Keyboard shortcuts</button><kbd>?</kbd></div></div>`);
+    if (side && !side.querySelector('.plfoot')) side.insertAdjacentHTML('beforeend', `<div class="plfoot"><div><span class="plloc"><i></i>Runs locally · nothing uploaded</span></div><div><button data-act="masent">Check sent emails</button><span>Outlook</span></div><div><button data-pl="keys">Keyboard shortcuts</button><kbd>?</kbd></div></div>`); dock();
   };
+  // Review & edit switch lives in the sidebar footer instead of floating over the page
+  const dock = () => { const r = document.getElementById('rvpill'), f = document.querySelector('#side .plfoot'); if (r && f && r.parentNode !== f) f.insertBefore(r, f.firstChild); };
+  new MutationObserver(dock).observe(document.body, { childList: true });
   if (typeof renderTabs === 'function') { const rt0 = renderTabs; renderTabs = function () { const r = rt0.apply(this, arguments); try { decorate(); } catch (e) { } return r; }; }
   decorate();
 
@@ -7575,7 +7617,7 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
     const sys = [
       { t: 'Open files…', s: 'Choose raw files to read', ic: 'upl', run: () => { const i = document.getElementById('fileIn'); if (i) i.click(); } },
       ...[['light', 'sun'], ['dim', 'dim'], ['dark', 'moon']].filter(([m]) => m !== th).map(([m, k]) => ({ t: 'Theme: ' + m[0].toUpperCase() + m.slice(1), s: 'Appearance', ic: k, run: () => { const b = document.querySelector(`#thm [data-t=${m}]`); if (b) b.click(); } })),
-      { t: document.body.classList.contains('plmin') ? 'Show sidebar' : 'Hide sidebar', s: 'Layout  [', ic: 'side', run: () => setMin(!document.body.classList.contains('plmin')) },
+      { t: document.body.classList.contains('plmin') ? 'Show sidebar' : 'Hide sidebar', s: 'Layout  [', ic: 'side', run: toggleSide },
       { t: 'Output folder…', s: 'Where downloads are saved · backup', ic: 'file', run: () => { const b = document.getElementById('tlb'); if (b) b.click(); } },
       { t: 'Review & edit before download: on / off', s: 'Setting', ic: 'settings', run: () => { const b = document.querySelector('[data-rv=pill]'); if (b) b.click(); } },
       { t: 'Write feedback / report a problem', s: 'Feedback', ic: 'mail', run: () => { const b = document.getElementById('fbb'); if (b) b.click(); } },
@@ -7648,13 +7690,17 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
     if (e.altKey) return;
     if (e.key === '/') { e.preventDefault(); palette(); }
     else if (e.key === '?') { e.preventDefault(); keys(); }
-    else if (e.key === '[') { e.preventDefault(); setMin(!document.body.classList.contains('plmin')); }
+    else if (e.key === '[') { e.preventDefault(); toggleSide(); }
+    else if (e.key === 'Escape' && document.body.classList.contains('plnav')) document.body.classList.remove('plnav');
     else if (e.key === 'o' || e.key === 'O') { const i = document.getElementById('fileIn'); if (i) { e.preventDefault(); i.click(); } }
   }, true);
   document.addEventListener('click', e => {
     const b = e.target.closest('[data-pl]'); if (!b) return;
-    const a = b.dataset.pl; if (a === 'k') palette(); else if (a === 'side') setMin(!document.body.classList.contains('plmin')); else if (a === 'keys') keys();
+    const a = b.dataset.pl; if (a === 'k') palette(); else if (a === 'side') toggleSide(); else if (a === 'keys') keys();
   });
+  // narrow window: tap outside the drawer or open a page → drawer closes
+  document.addEventListener('click', e => { if (!document.body.classList.contains('plnav')) return; const P = e.composedPath(), inSide = P.some(n => n.id === 'side'), page = P.some(n => n.matches && n.matches('#tabs button[data-act="tab"]')), btn = P.some(n => n.dataset && n.dataset.pl === 'side'); if (page || (!inSide && !btn)) document.body.classList.remove('plnav'); });
+  window.addEventListener('resize', () => { if (!narrow()) document.body.classList.remove('plnav'); }, { passive: true });
 
   /* ---------- double-click an amount to copy it ---------- */
   document.addEventListener('dblclick', async e => {
