@@ -4834,7 +4834,7 @@ const ML_TPL0 = {
   PRO_SILK: { name: 'Prolintas · SILK', when: 'day', back: 1, to: 'Nur Nazifa Nazirah Abdul Aziz <nazifa.nazirah@prolintas.com.my>; Afiqah Mohd Mansor <afiqah@prolintas.com.my>; Muhammad Azhari Muhammad Aris <muhammad.azhari@prolintas.com.my>; Mohd Fadlullah Abd Rahman <fadlullah@prolintas.com.my>; Nur Huda Mohammed Yunus <nur.huda@prolintas.com.my>', cc: 'Yee Hew Fai; Chong Ling Chien; Muhammad Nurhafiz Mohd Ramalan', subject: 'SETTLEMENT FOR PROLINTAS DATE  SILK - {DATE}', body: ML_PRO_BODY, sig: 'OPS', need: [['^SETTLEMENT PROLINTAS SILK', 'SETTLEMENT PROLINTAS SILK yymmdd.xlsx'], ['^Debit Advice - SILK', 'Debit Advice - SILK ddmmyyyy.pdf']] },
   KLIA: { name: 'KLIA TQMS · per operator', when: 'klia', back: 2, per: 'klia', to: '', cc: 'Kelvin Chew; Yee Hew Fai; Chong Ling Chien', subject: 'SETTLEMENT KLIA TQMS {K1} - {K2} (12.00am - 12.00am) [{OP}]', body: ML_KLIA_DA, body2: ML_KLIA_BANK, sig: 'SITI', files: 'Debit Advice - ALM ….pdf · ALM INTEGRATION ….xlsx · OPERATOR SETTLEMENT REPORT ….xlsx — each file goes to the operator whose tag / code is in its name' },
   KTMB: { name: 'KTMB · ETS & Komuter', when: 'days', back: 2, to: 'TCB - Nurul Afwani Nokman <afwani@tenangcapital.com>; TCB - Suraini Dahalan', cc: 'Kelvin Chew; Yee Hew Fai; Chong Ling Chien; Muhammad Nurhafiz Mohd Ramalan', subject: 'SETTLEMENT KTMB {DATES} - ETS & KOMUTER', body: 'Dear Sir/Madam,\n\nPlease find attached the Revenue Sharing Report ETS & Komuter dated {DATES} for your reference.\n\nKindly be informed that the payment advice will be sent automatically by the bank once the payment has been processed.\n\nShould you require any additional information or assistance, please do not hesitate to contact us.\n\nThank you.', sig: 'DEPT', need: [['RevenueSharing.*\\bETS\\b', 'RevenueSharingReportPdf ETS dd.pdf'], ['RevenueSharing.*KOMUTER', 'RevenueSharingAFCReportPdf KOMUTER dd.pdf']] },
-  MERSING: { name: 'Ferry · Mersing', when: 'day', back: 1, to: 'bluewater_express@yahoo.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Mersing {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Mersing for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know of any discrepancy within 3 working days.\n\nThank you.', sig: 'DEPT', need: [['MERSING SALES MASTERLIST', 'MERSING SALES MASTERLIST yymmdd.xlsx'], ['^Debit Advice - MERSING', 'Debit Advice - MERSING ddmmyyyy.pdf']] },
+  MERSING: { name: 'Ferry · Mersing', when: 'day', back: 1, to: 'bluewater_express@yahoo.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Mersing {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Mersing for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know of any discrepancy within three (3) working days.\n\nThank you.', sig: 'DEPT', need: [['MERSING SALES MASTERLIST', 'MERSING SALES MASTERLIST yymmdd.xlsx'], ['^Debit Advice - MERSING', 'Debit Advice - MERSING ddmmyyyy.pdf']] },
   TG: { name: 'Ferry · Tanjung Gemok', when: 'day', back: 1, to: 'bluewaterexpress01@gmail.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Tanjung Gemok {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Tanjung Gemok for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know if there is any discrepancy.\n\nThank you.', sig: 'DEPT', files: 'TANJUNG GEMOK SALES MASTERLIST yymmdd.xlsx · Debit Advice - TANJUNG GEMOK ddmmyyyy.pdf' },
   CASHLESS: { name: 'Cashless sales report · per operator', when: 'range', back: 0, per: 'cash', to: '', cc: 'Fazniel Nasyraaf Abdul Rauf; Muhammad Nurhafiz Mohd Ramalan; Aliff Haiqal Bin Badrul Hisyam; Tan Shou Chuan', subject: 'CASHLESS SALES REPORT {FROM} - {TO}', body: 'Dear Sir/Madam,\n\nPlease find attached the sales report for CASHLESS covering the period from {FROM} - {TO}.\nKindly let us know if you require any further information or clarification.\n\nThank you.', sig: 'DEPT', files: 'Reports 09-15 Nov 2026.zip (or the CASHLESS <operator> ddmmyy-ddmmyy.pdf files) — one email per operator, email from Bus Operators Summary (Bank in template CASHLESS)' },
   SBST: { name: 'SBST & MY30 sales report · per operator', when: 'range', back: 0, per: 'cash', to: '', cc: 'Fazniel Nasyraaf Abdul Rauf; Tan Shou Chuan; Aliff Haiqal Bin Badrul Hisyam', subject: 'Submission of SBST & MY30 Sales Report {FROM} - {TO}', body: 'Dear Sir/Madam,\n\nPlease find attached the sales report for SBST & MY30 covering the period from {FROM} - {TO}.\nKindly let us know if you require any further information or clarification.\n\nThank you.', sig: 'DEPT', files: 'Same Reports zip — the SBST MY30 <operator> ….pdf files, one email per operator' }
@@ -5005,7 +5005,7 @@ function mlEmails0(id) {
     });
     return [...G.entries()].map(([k, g]) => ({ ...base, key: id + ':' + k, title: t.per === 'kt' ? `${g.title} — ${g.codes.join(' · ')}` : g.title, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject, text, att: g.att, unknownOp: !g.to.length ? g.raw : null, per: t.per }));
   }
-  return [{ ...base, key: id, title: t.name, to: mlRcpt(t.to), subject, text, att, need: t.need }];
+  return [{ ...base, key: id, title: t.name, to: mlRcpt(t.to), subject, text: mlFerText(text, att), att, need: t.need }];
 }
 
 /* ---- .eml (RFC 5322 + MIME) with X-Unsent: 1 → Outlook opens it as a new message ---- */
@@ -5041,7 +5041,17 @@ const mlFile = e => ((e.subject || 'email') + (e.op || e.unknownOp || (e.per && 
 // ferry SALES MASTERLIST: NET PAYABLE = online NET − agent charge (null when the file is not a masterlist)
 async function mlFerPay(a) {
   if (!/SALES MASTERLIST/i.test(a.name) || typeof pvReadFerryML !== 'function') return null;
-  try { const x = pvReadFerryML(await loadXlsx(a.buf), a.name); return x ? x.on.net - x.ag.tot : null; } catch (er) { return null; }
+  try { const x = pvReadFerryML(await loadXlsx(a.buf), a.name); if (!x) return null; a.fer = { net: x.on.net - x.ag.tot, bf: x.bf || 0 }; return a.fer.net; } catch (er) { return null; }
+}
+// ferry email wording as sent (Mersing 02/11/2026: negative balance · 05/11/2026: undersales b/f fully recovered)
+function mlFerText(text, att) {
+  const ml = att.filter(a => a.fer); if (ml.length !== 1) return text;
+  const { net, bf } = ml[0].fer, rm = c => 'RM' + fmtC(c), P2 = '\n\n', cut = text.indexOf(P2, text.indexOf('for the period')); if (cut < 0) return text;
+  let add = '';
+  if (net < 0) { add = `Please be informed that the settlement for this period reflects a negative balance of ${rm(-net)}. As such, the amount will be recorded as undersales and carried forward to be offset against future settlement payments. The undersales balance of ${rm(-net)} will be deducted from subsequent settlements until fully recovered.`; text = text.replace('Payment will be made to your registered bank account.' + P2, ''); }
+  else if (bf > 0 && net >= bf) add = `Please be informed that the outstanding undersales balance brought forward from the previous settlement has been fully recovered in this settlement period. The recovered undersales amount of ${rm(bf)} has been deducted accordingly, resulting in a net payable amount of ${rm(net - bf)}. There is no remaining undersales balance to be carried forward.`;
+  // shortcut: a partial recovery (b/f bigger than this period's NET) has no sent example yet — default text, edit on the card
+  return add ? text.slice(0, cut) + P2 + add + text.slice(cut) : text;
 }
 function mlProblems(e) {
   const p = [];
@@ -7231,7 +7241,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v78';
+const SE_VER = 'v79';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
