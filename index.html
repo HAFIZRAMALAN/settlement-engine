@@ -3332,6 +3332,9 @@ const PV = { bus: {}, pro: {}, klia: {}, fer: {}, tbs: {}, cfg: null, ed: {}, se
 
 const pvMk = o => o.y * 100 + o.m;
 const pvNext = (o, n) => { const d = toUTC(o); d.setUTCDate(d.getUTCDate() + (n || 1)); return fromJsDate(d); };
+// month cut for "previous month -> temporary control account net": the month of the PAYMENT date (voucher date), not of the
+// last sales day. KT SALES [30/09] dated 01/10 -> 325-TM05 (M1TPV01/2610); KLIA M3TPV03/2610 -> 325-TM13 + loan
+const pvCut = (to, P) => PV.pm || pvMk(pvNext(to, P && P.lag));
 const pvYYMM = o => `${String(o.y).slice(2)}${pad(o.m)}`;
 const pvMonLbl = o => `${PV_MON[o.m - 1]}' ${String(o.y).slice(2)}`;
 function pvCfg() {
@@ -3475,7 +3478,7 @@ function pvReadCashbook(wb) {
 const pvL = (acc, desc, amtC, accD) => ({ acc, desc, amtC, accD });
 function pvBusVoucher(s) {
   const P = pvP(s.term), MS = s.term === 'MS', cross = pvMk(s.from) !== pvMk(s.to), full = rangeText(s.from, s.to);
-  const prev = s.rows.filter(r => pvMk(r.date) < pvMk(s.to)), cur = s.rows.filter(r => pvMk(r.date) === pvMk(s.to));
+  const cut = pvCut(s.to, P), prev = s.rows.filter(r => pvMk(r.date) < cut), cur = s.rows.filter(r => pvMk(r.date) >= cut);
   const span = rs => { const d = rs.map(r => r.date).sort((a, b) => dKey(a) - dKey(b)); return d.length ? rangeText(d[0], d[d.length - 1]) : ''; };
   const sum = (rs, f) => rs.reduce((a, r) => a + f(r), 0), lines = [], warn = [];
   if (prev.length) lines.push(pvL(P.temp, `SALES [${span(prev)}]`, sum(prev, r => r.final - r.under), P.tempD));
@@ -3510,7 +3513,7 @@ function pvProVoucher(hw, list) {
   // commission is rounded on that combined day, exactly like Summary Prolintas (02/11 SILK 11,186.74 / -100.68)
   const m = pvProMerge(list), cbW = m.w; list = m.list;
   const P = pvP(hw), days = list.slice().sort((a, b) => dKey(a.date) - dKey(b.date)), from = days[0].date, to = days[days.length - 1].date, full = rangeText(from, to);
-  const prev = days.filter(d => pvMk(d.date) < pvMk(to)), cur = days.filter(d => pvMk(d.date) === pvMk(to)), lines = [], warn = [];
+  const cut = pvCut(to, P), prev = days.filter(d => pvMk(d.date) < cut), cur = days.filter(d => pvMk(d.date) >= cut), lines = [], warn = [];
   const span = ds => rangeText(ds[0].date, ds[ds.length - 1].date), sum = (ds, k) => ds.reduce((a, d) => a + d[k], 0);
   if (prev.length) lines.push(pvL(P.temp, `PROLINTAS SETTLEMENT [${hw} ${span(prev)}]`, sum(prev, 'payC'), P.tempD));
   if (cur.length) { lines.push(pvL(P.acc, `PROLINTAS SETTLEMENT [${hw} ${span(cur)}]`, sum(cur, 'amtC'), P.accD)); lines.push(pvL(P.contra, `PROLINTAS COMMISSION [${hw} ${span(cur)}]`, -sum(cur, 'commC'), P.contraD)); }
@@ -3521,7 +3524,7 @@ function pvProVoucher(hw, list) {
 }
 function pvKliaVoucher(k) {
   const P = pvP('KLIA'), payee = pvCfg().kops[k.code] || '', full = rangeText(k.from, k.to), lines = [], warn = [];
-  const prev = k.days.filter(d => pvMk(d.date) < pvMk(k.to)), cur = k.days.filter(d => pvMk(d.date) === pvMk(k.to));
+  const cut = pvCut(k.to, P), prev = k.days.filter(d => pvMk(d.date) < cut), cur = k.days.filter(d => pvMk(d.date) >= cut);
   const span = ds => rangeText(ds[0].date, ds[ds.length - 1].date), sum = (ds, f) => ds.reduce((a, d) => a + f(d), 0);
   if (prev.length) lines.push(pvL(P.temp, `SALES [${span(prev)}]`, sum(prev, d => d.sC + d.inbC), P.tempD));
   if (cur.length) { const rc = span(cur); lines.push(pvL(P.acc, `SALES [${rc}]`, sum(cur, d => d.sC - d.pC + d.inbC - d.inbP), P.accD)); lines.push(pvL(P.contra, `COMMISION [${rc}]`, sum(cur, d => d.pC + d.inbP), P.contraD)); }
@@ -3553,9 +3556,11 @@ function pvReadFerryML(wb, fileName) {
 function pvFerryMLVoucher(x) {
   const P = pvP(x.st), rc = rangeText(x.from, x.to), lines = [], warn = [];
   const net = x.on.net - x.ag.tot, rec = Math.min(Math.max(net, 0), x.bf), pay = net - rec;
-  lines.push(pvL(P.acc, `SALES [${rc}]`, x.on.tot, P.accD), pvL(P.contra, `COMMISSION ONLINE ${x.st} [${rc}]`, x.on.comm, P.contraD), pvL(P.contra, `COMMISSION MDR ${x.st} [${rc}]`, x.on.mdr, P.contraD), pvL(P.contra, `COMMISSION AGENT ${x.st} [${rc}]`, -x.ag.tot, P.contraD));
+  if (pvMk(x.to) < pvCut(x.to, P)) lines.push(pvL(P.temp, `SALES [${rc}]`, net, P.tempD));
+  else lines.push(pvL(P.acc, `SALES [${rc}]`, x.on.tot, P.accD), pvL(P.contra, `COMMISSION ONLINE ${x.st} [${rc}]`, x.on.comm, P.contraD), pvL(P.contra, `COMMISSION MDR ${x.st} [${rc}]`, x.on.mdr, P.contraD), pvL(P.contra, `COMMISSION AGENT ${x.st} [${rc}]`, -x.ag.tot, P.contraD));
   if (rec > 0) lines.push(pvL(P.temp, `UNDERSALES B/F [${x.bfD ? dmyStr(x.bfD) : dmyStr(pvNext(x.from, -1))}]`, -rec, P.tempD));
   for (let i = lines.length - 1; i >= 0; i--) if (!lines[i].amtC) lines.splice(i, 1);
+  if (pvMk(x.from) < pvCut(x.to, P) && pvMk(x.to) >= pvCut(x.to, P)) warn.push('Days of two months in one masterlist: previous-month days should go net to ' + P.temp + ' - split the file per month');
   if (net < 0) warn.push(`NET is short by ${fmtC(-net)} — new undersales goes to the tracker, nothing to pay`);
   if (rec > 0) warn.push(`Recovers ${fmtC(rec)} undersales b/f`);
   return { key: `ferml|${x.st}|${dmyStr(x.from)}|${dmyStr(x.to)}`, grp: x.st, series: P.series, payee: P.payee, desc: `SALES [${rc}]`, from: x.from, to: x.to, lines, P, srcBank: Math.max(pay, 0), srcLbl: 'NET PAYABLE (masterlist)', file: x.file, warn, skip: pay <= 0 };
@@ -3567,7 +3572,7 @@ function pvFerryVouchers() {
     const name = clean((R.labels && R.labels[st]) || st).toUpperCase(), key = Object.keys(PV_DEF).find(k => norm(k) === norm(name)) || name;
     const P = pvP(key) || { ...PV_DEF.MERSING, label: name, payee: '', proj: '', acc: '', contra: '', temp: '', accD: name, contraD: `CONTRA ACCOUNT [${name}]` };
     // month-end: previous-month days go net to the temporary control account (same as the bus terminals / Prolintas / KLIA)
-    const r = rangeText(C.from, C.to), inCur = d => pvMk(d) === pvMk(C.to), act = x => x.t > 0, dOn = C.don.filter(x => act(x) && inCur(x.d)), dAg = C.dag.filter(x => act(x) && inCur(x.d));
+    const r = rangeText(C.from, C.to), cut = pvCut(C.to, P), inCur = d => pvMk(d) >= cut, act = x => x.t > 0, dOn = C.don.filter(x => act(x) && inCur(x.d)), dAg = C.dag.filter(x => act(x) && inCur(x.d));
     const pOn = C.don.filter(x => act(x) && !inCur(x.d)), pAg = C.dag.filter(x => act(x) && !inCur(x.d)), sm = (a, f) => a.reduce((t, x) => t + f(x), 0);
     const rc = dOn.length || dAg.length ? (() => { const ds = [...dOn, ...dAg].map(x => x.d).sort((a, b) => dKey(a) - dKey(b)); return rangeText(ds[0], ds[ds.length - 1]); })() : r;
     const lines = [];
@@ -3584,16 +3589,20 @@ function pvFerryVouchers() {
 }
 // TBS (Maju TMAS): ONE voucher for the period, as you post it (M1TPV53/2611: "KIOSK SALES - [13/11/2026 - 15/11/2026]",
 // 8 lines kiosk/online × sales/MDR/insurance/MDR, dated T+2). MDR = sum of the per-day MDR (as in the TBS SALES MASTERLIST).
-function pvTbsLines(P, r, k, o) {
-  const lines = [], add = (lbl, x) => { if (!x) return; lines.push(pvL(P.acc, `${lbl} SALES - [${r}]`, x.sales, P.accD), pvL(P.contra, `${lbl} SALES (MDR) - [${r}]`, x.mS, P.contraD), pvL(P.acc, `${lbl} INSURANCE CHARGES - [${r}]`, x.ins, P.accD), pvL(P.contra, `${lbl} INSURANCE CHARGES (MDR) - [${r}]`, x.mI, P.contraD)); };
+function pvTbsLines(P, r, k, o, tmp) {
+  // previous-month days: every line on the temp account (M1TPV02/2610 SALES [29/09] dated 01/10, all on 325-TM09)
+  const A = tmp ? P.temp : P.acc, AD = tmp ? P.tempD : P.accD, C = tmp ? P.temp : P.contra, CD = tmp ? P.tempD : P.contraD;
+  const lines = [], add = (lbl, x) => { if (!x) return; lines.push(pvL(A, `${lbl} SALES - [${r}]`, x.sales, AD), pvL(C, `${lbl} SALES (MDR) - [${r}]`, x.mS, CD), pvL(A, `${lbl} INSURANCE CHARGES - [${r}]`, x.ins, AD), pvL(C, `${lbl} INSURANCE CHARGES (MDR) - [${r}]`, x.mI, CD)); };
   add('KIOSK', k); add('ONLINE', o); return lines.filter(x => x.amtC);
 }
 function pvTbsVouchers() {
   if (typeof tDays !== 'function') return [];
   const P = pvP('TBS'), ds = tDays().map(D => ({ D, r: tCompute(D) })).filter(x => x.r.k || x.r.o).sort((a, b) => dKey(a.D.date) - dKey(b.D.date));
   if (!ds.length) return [];
-  const sum = (f, k) => ds.reduce((a, x) => a + (x.r[f] ? x.r[f][k] || 0 : 0), 0), part = f => ds.some(x => x.r[f]) ? { sales: sum(f, 'sales'), mS: sum(f, 'mS'), ins: sum(f, 'ins'), mI: sum(f, 'mI'), net: sum(f, 'net') } : null;
-  const from = ds[0].D.date, to = ds[ds.length - 1].D.date, r = rangeText(from, to), k = part('k'), o = part('o'), lines = pvTbsLines(P, r, k, o);
+  const from = ds[0].D.date, to = ds[ds.length - 1].D.date, r = rangeText(from, to), cut = pvCut(to, P), lines = [];
+  const sum = (L, f, k) => L.reduce((a, x) => a + (x.r[f] ? x.r[f][k] || 0 : 0), 0), part = (L, f) => L.some(x => x.r[f]) ? { sales: sum(L, f, 'sales'), mS: sum(L, f, 'mS'), ins: sum(L, f, 'ins'), mI: sum(L, f, 'mI'), net: sum(L, f, 'net') } : null;
+  [ds.filter(x => pvMk(x.D.date) < cut), ds.filter(x => pvMk(x.D.date) >= cut)].forEach((L, i) => { if (L.length) lines.push(...pvTbsLines(P, rangeText(L[0].D.date, L[L.length - 1].D.date), part(L, 'k'), part(L, 'o'), i === 0)); });
+  const k = part(ds, 'k'), o = part(ds, 'o');
   const warn = ds.flatMap(x => x.r.checks.filter(c => !c.ok && c.level !== 'info').map(c => `${dmyStr(x.D.date)}: ${c.label}`));
   return [{ key: `tbs|${dmyStr(from)}|${dmyStr(to)}`, grp: 'TBS', series: P.series, payee: P.payee, desc: `KIOSK SALES - [${r}]`, from, to, lines, P, srcBank: (k ? k.net : 0) + (o ? o.net : 0), srcLbl: 'Kiosk + Online net', file: 'TBS', warn }];
 }
@@ -3607,7 +3616,8 @@ function pvReadTbsML(wb, fileName) {
   return { file: fileName, from: dt[0], to: dt[dt.length - 1], k, o };
 }
 function pvTbsMLVoucher(x) {
-  const P = pvP('TBS'), r = rangeText(x.from, x.to), lines = pvTbsLines(P, r, x.k, x.o), warn = [];
+  const P = pvP('TBS'), r = rangeText(x.from, x.to), cut = pvCut(x.to, P), lines = pvTbsLines(P, r, x.k, x.o, pvMk(x.to) < cut), warn = [];
+  if (pvMk(x.from) < cut && pvMk(x.to) >= cut) warn.push('Days of two months in one masterlist: previous-month days should be on ' + P.temp + ' - split the file per month');
   const net = (x.k ? x.k.net : 0) + (x.o ? x.o.net : 0);
   return { key: `tbsml|${dmyStr(x.from)}|${dmyStr(x.to)}`, grp: 'TBS', series: P.series, payee: P.payee, desc: `KIOSK SALES - [${r}]`, from: x.from, to: x.to, lines, P, srcBank: net, srcLbl: 'TOTAL (TBS SALES MASTERLIST)', file: x.file, warn };
 }
@@ -3627,20 +3637,23 @@ function pvEngineBus() {
 // every voucher available now: dropped finished files first, the engine's own state for what was not dropped
 function pvList() {
   const out = [], have = new Set();
-  Object.values(PV.bus).forEach(s => { const v = pvBusVoucher(s); out.push(v); have.add(v.grp + dmyStr(s.from) + dmyStr(s.to)); });
-  pvEngineBus().forEach(s => { if (!have.has(s.term + dmyStr(s.from) + dmyStr(s.to))) out.push({ ...pvBusVoucher(s), eng: true }); });
-  Object.entries(PV.pro).forEach(([hw, days]) => { const l = Object.values(days); if (l.length) out.push(pvProVoucher(hw, l)); });
-  Object.values(PV.klia).forEach(k => out.push(pvKliaVoucher(k)));
-  Object.values(PV.fer || {}).forEach(x => out.push(pvFerryMLVoucher(x)));
-  try { if (typeof pvKtmVouchers === 'function') pvKtmVouchers().forEach(v => out.push(v)); } catch (e) { console.error(e); }
-  try { pvFerryVouchers().forEach(v => { if (!out.some(o => o.grp === v.grp && dmyStr(o.from) === dmyStr(v.from) && dmyStr(o.to) === dmyStr(v.to))) out.push({ ...v, eng: true }); }); } catch (e) { }
-  Object.values(PV.tbs || {}).forEach(x => out.push(pvTbsMLVoucher(x)));
-  try { pvTbsVouchers().forEach(v => { if (!out.some(o => o.grp === 'TBS' && dmyStr(o.from) === dmyStr(v.from) && dmyStr(o.to) === dmyStr(v.to))) out.push({ ...v, eng: true }); }); } catch (e) { }
+  // rb: build the voucher again when its real payment date falls in another month than T+lag
+  const put = (f, keep, extra) => [].concat(f()).forEach(v => { if (keep && !keep(v)) return; out.push({ ...v, ...extra, rb: () => [].concat(f()).find(n => n.key === v.key) }); });
+  Object.values(PV.bus).forEach(s => put(() => pvBusVoucher(s), v => (have.add(v.grp + dmyStr(s.from) + dmyStr(s.to)), true)));
+  pvEngineBus().forEach(s => { if (!have.has(s.term + dmyStr(s.from) + dmyStr(s.to))) put(() => pvBusVoucher(s), null, { eng: true }); });
+  Object.entries(PV.pro).forEach(([hw, days]) => { const l = Object.values(days); if (l.length) put(() => pvProVoucher(hw, l)); });
+  Object.values(PV.klia).forEach(k => put(() => pvKliaVoucher(k)));
+  Object.values(PV.fer || {}).forEach(x => put(() => pvFerryMLVoucher(x)));
+  try { if (typeof pvKtmVouchers === 'function') put(pvKtmVouchers); } catch (e) { console.error(e); }
+  try { put(pvFerryVouchers, v => !out.some(o => o.grp === v.grp && dmyStr(o.from) === dmyStr(v.from) && dmyStr(o.to) === dmyStr(v.to)), { eng: true }); } catch (e) { }
+  Object.values(PV.tbs || {}).forEach(x => put(() => pvTbsMLVoucher(x)));
+  try { put(pvTbsVouchers, v => !out.some(o => o.grp === 'TBS' && dmyStr(o.from) === dmyStr(v.from) && dmyStr(o.to) === dmyStr(v.to)), { eng: true }); } catch (e) { }
   // edits, manual lines, dates, running numbers
   out.forEach(v => {
     const e = PV.ed[v.key] || {};
     const ds = (pvCfg().docset || {})[v.series] || {};
     v.date = (e.date && anyDate(e.date)) || (ds.date && anyDate(ds.date)) || pvNext(v.to, v.P && v.P.lag);
+    if (v.rb && pvMk(v.date) !== pvCut(v.to, v.P)) { PV.pm = pvMk(v.date); try { const n = v.rb(); if (n) Object.assign(v, { lines: n.lines, warn: n.warn, srcBank: n.srcBank, skip: n.skip }); } catch (er) { console.error(er); } finally { PV.pm = null; } }
     // every line can be changed on its card: account, description, amount, project; removed lines can be put back
     v.lines = v.lines.map((l, i) => { const o = (e.lines || {})[i]; return { ...(o ? { ...l, ...o, edited: true } : l), oi: i }; });
     v.removed = v.lines.filter(l => (e.del || {})[l.oi]); v.lines = v.lines.filter(l => !(e.del || {})[l.oi]);
@@ -4456,7 +4469,7 @@ function pvKtmVouchers() {
   return runs.map(days => {
     const from = days[0].date, to = days[days.length - 1].date, lines = [], warn = [];
     days.forEach(d => {
-      const prev = pvMk(d.date) < pvMk(to), acc = prev ? P.temp : P.acc, accD = prev ? P.tempD : P.accD;
+      const prev = pvMk(d.date) < pvCut(to, P), acc = prev ? P.temp : P.acc, accD = prev ? P.tempD : P.accD;
       KTM_PRODS.forEach(p => { if (d[p] != null) lines.push(pvL(acc, `SALES [${dmyStr(d.date)}] - ${p}`, d[p], accD)); });
       if (d.ETS == null) warn.push(`${dmyStr(d.date)}: RevenueSharingReportPdf ETS not loaded`);
       if (d.KOMUTER == null) warn.push(`${dmyStr(d.date)}: RevenueSharingReportPdf KOMUTER not loaded`);
@@ -6854,7 +6867,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K') && !document.querySelector('.rvm')) { e.preventDefault(); palette(); } });
 
   /* ---------- feedback notes: the team writes problems / improvements; copied as one block to paste to the developer ---------- */
-  const VER = 'v71';
+  const VER = 'v72';
   const FB = { notes: [], errs: [], who: '' };
   const stamp = d => { const p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
   const logErr = m => { m = String(m || '').slice(0, 300); if (!m) return; FB.errs.push(`${stamp(new Date())} ${m}`); FB.errs = FB.errs.slice(-15); DB.set('fbErrs', FB.errs); };
@@ -6913,7 +6926,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v71';
+const SE_VER = 'v72';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
