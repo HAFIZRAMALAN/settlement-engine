@@ -3328,7 +3328,7 @@ const PV_DEF = {
 const PV_KOPS = { ALM: 'ALM RESOURCES SDN BHD', EFXTRANSPORT: 'EFX TRAVEL & TOURS SDN BHD', GAPTEK: 'GAPTEK TRAVEL & TOUR SDN BHD', GEMBIRACESB: 'CITY EXECUTIVE TAXICABS SDN BHD', GEMBIRASAING: 'SAING ENTERPRISE SDN BHD', KLASSSERVIS: 'KLASS SERVIS (M) SDN BHD', PUJANGGA: 'PUJANGGA MOTOR SDN BHD', SUNLIGHT: 'SUNLIGHT TAXI SDN BHD', YEWNITED: 'YEWNITED PARTNERS SDN BHD' };
 const PV_ORDER = ['MS', 'LKSA', 'SILK', 'KT', 'MERSING', 'TANJUNG GEMOK', 'TBS', 'KLIA'];   // M1TPV64-68/2611: LKSA, SILK, KT, MERSING, TBS
 const PV_MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-const PV = { bus: {}, pro: {}, ps: {}, klia: {}, fer: {}, tbs: {}, cfg: null, ed: {}, sel: 'ALL', last: {}, cbFile: null };
+const PV = { bus: {}, pro: {}, ps: {}, fiuu: {}, klia: {}, fer: {}, tbs: {}, cfg: null, ed: {}, sel: 'ALL', last: {}, cbFile: null };
 
 const pvMk = o => o.y * 100 + o.m;
 const pvNext = (o, n) => { const d = toUTC(o); d.setUTCDate(d.getUTCDate() + (n || 1)); return fromJsDate(d); };
@@ -3425,6 +3425,16 @@ function pvReadBus(wb, fileName) {
   return { kind: 'bus', term, file: fileName, from: ds[0], to: ds[ds.length - 1], rows, adjNames: adjI.map(j => H[j]), newU, oldU, bankC };
 }
 // SETTLEMENT PROLINTAS SILK / LKSA <date> (one day per file; Summary = Amount / Payout / Commission per scheme)
+// FIUU RAZER MERSING …xlsx: settlement listing (Bill Amt − Actual Amt = gateway charges) matched to the station by booking no. in the sales report — the merchant charges of the ferry collection journal (JV-021/2610)
+function pvReadFiuu(wb, fileName) {
+  const ws = wb.getWorksheet('settlement listing'), wr = wb.getWorksheet('sales report'); if (!ws || !wr) return null;
+  const st = {}; sheetGrid(wr).g.forEach(r => { const b = pvTxt(r[2]), t = pvTxt(r[0]).toUpperCase(); if (b && /^(MERSING|TANJUNG GEMOK)$/.test(t)) st[b] = t; });
+  const g = sheetGrid(ws).g, H = (g[0] || []).map(pvTxt), iB = H.indexOf('Bill Amt'), iA = H.indexOf('Actual Amt'), iD = H.indexOf('Description'); if ([iB, iA, iD].some(i => i < 0)) return null;
+  const out = {}; let n = 0;
+  g.slice(1).forEach(r => { if (!(r[0] instanceof Date)) return; const m = /Booking No\s*:\s*(\S+)/i.exec(pvTxt(r[iD])), s = m && st[m[1]]; if (!s) return;
+    const k = dKey(fromJsDate(r[0])), o = (out[s] = out[s] || {})[k] = (out[s] || {})[k] || { date: fromJsDate(r[0]), bill: 0, ch: 0 }; const b = cents(r[iB]), a = cents(r[iA]); o.bill += b; o.ch += b - a; n++; });
+  return n ? { by: out, file: fileName, n } : null;
+}
 // bank payout statement (PS_xxxxx.xlsx, real MDR 0.45 % / 0.90 %): its Commission is the merchant charges of the collection journal (JV-015/2610)
 function pvReadPs(wb, fileName) {
   const ws = wb.getWorksheet('Summary'), wd = wb.getWorksheet('Detail'); if (!ws || !wd) return null;
@@ -3569,23 +3579,40 @@ function pvReadFerryML(wb, fileName) {
   const sec = k => g.findIndex(r => pvTxt(r[0]).toUpperCase() === k), gt = from => { for (let r = from; r < g.length; r++) if (/^grand total/i.test(pvTxt(g[r][0]))) return r; return -1; };
   const iOn = sec('ONLINE'), iAg = sec('AGENT'), rOn = gt(iOn), rAg = gt(iAg); if (rOn < 0 || rAg < 0) return null;
   const c = x => Math.round(x * 100), on = { t: N(rOn, 1), tot: c(N(rOn, 4)), comm: c(N(rOn, 5)) + c(N(rOn, 6)), mdr: c(N(rOn, 7)) + c(N(rOn, 8)), net: c(N(rOn, 9)) }, ag = { t: N(rAg, 1), tot: c(N(rAg, 4)) };
+  // day rows (30/10, 31/10, 01/11 …): used when a masterlist runs over a month-end; dropped if they do not add up to the Grand Total
+  const dIn = (a, b) => g.slice(a + 1, b).filter(r => r[0] instanceof Date);
+  let onD = dIn(iOn, rOn).map(r => ({ date: fromJsDate(r[0]), tot: c(num(r[4]) || 0), comm: c(num(r[5]) || 0) + c(num(r[6]) || 0), mdr: c(num(r[7]) || 0) + c(num(r[8]) || 0) })), agD = dIn(iAg, rAg).map(r => ({ date: fromJsDate(r[0]), tot: c(num(r[4]) || 0) }));
+  const sd = (a, k) => a.reduce((t, d) => t + d[k], 0);
+  if (!onD.length || !agD.length || sd(onD, 'tot') !== on.tot || sd(onD, 'comm') !== on.comm || sd(onD, 'mdr') !== on.mdr || sd(agD, 'tot') !== ag.tot) { onD = null; agD = null; }
+  on.days = onD; ag.days = agD;
   const rBf = g.findIndex(r => /^undersales b\/f \(from tracker\)/i.test(pvTxt(r[0]))), bf = rBf >= 0 ? c(N(rBf, 2)) : 0;
   const lb = g.find(r => /^less: undersales b\/f/i.test(pvTxt(r[0]))), bfD = lb ? anyDate((/(\d{1,2}\/\d{1,2}\/\d{4})/.exec(pvTxt(lb[0])) || [])[1] || '') : null;
   return { st, file: fileName, from: d1, to: d2, on, ag, bf, bfD };
 }
-function pvFerryMLVoucher(x) {
-  if (PV.only && (pvMk(x.from) !== PV.only || pvMk(x.to) !== PV.only)) return null;
-  const P = pvP(x.st), rc = rangeText(x.from, x.to), lines = [], warn = [];
-  const net = x.on.net - x.ag.tot, rec = Math.min(Math.max(net, 0), x.bf), pay = net - rec;
+// the days of a masterlist that pass f, totalled like the masterlist does
+function pvFerSub(x, f) {
+  const od = x.on.days.filter(d => f(d.date)), ad = x.ag.days.filter(d => f(d.date)), s = (a, k) => a.reduce((t, d) => t + d[k], 0);
+  const ds = [...od, ...ad].map(d => d.date).sort((a, b) => dKey(a) - dKey(b)); if (!ds.length) return null;
+  const on = { ...x.on, tot: s(od, 'tot'), comm: s(od, 'comm'), mdr: s(od, 'mdr') }; on.net = on.tot + on.comm + on.mdr;
+  return { ...x, from: ds[0], to: ds[ds.length - 1], on, ag: { ...x.ag, tot: s(ad, 'tot') } };
+}
+function pvFerryMLVoucher(x0) {
+  const P = pvP(x0.st), dd = !!(x0.on.days && x0.ag.days), cut0 = pvCut(x0.to, P); let x = x0, pre = null;
+  if (PV.only) { if (!dd) { if (pvMk(x0.from) !== PV.only || pvMk(x0.to) !== PV.only) return null; } else { x = pvFerSub(x0, d => pvMk(d) === PV.only); if (!x) return null; } }
+  // over a month-end (30/10 - 01/11 paid 03/11): previous-month days go net to the temporary control account, as the month-end journal posted them (JV-020/2610)
+  else if (dd && pvMk(x0.from) < cut0 && pvMk(x0.to) >= cut0) { pre = pvFerSub(x0, d => pvMk(d) < cut0); x = pvFerSub(x0, d => pvMk(d) >= cut0); }
+  const rc = rangeText(x.from, x.to), lines = [], warn = [];
+  const preNet = pre ? pre.on.net - pre.ag.tot : 0, net = x.on.net - x.ag.tot + preNet, rec = Math.min(Math.max(net, 0), x.bf), pay = net - rec;
   const past = pvMk(x.to) < pvCut(x.to, P), bfd = x.bfD ? dmyStr(x.bfD) : dmyStr(pvNext(x.from, -1));
+  if (pre) lines.push(pvL(P.temp, `SALES [${rangeText(pre.from, pre.to)}]`, preNet, P.tempD, 'net'));
   if (past) lines.push(pvL(P.temp, `SALES [${rc}]`, net - rec, P.tempD, 'net'));
   else lines.push(pvL(P.acc, `SALES [${rc}]`, x.on.tot, P.accD, 'sales'), pvL(P.contra, `COMMISSION ONLINE ${x.st} [${rc}]`, x.on.comm, P.contraD, 'comm'), pvL(P.contra, `COMMISSION MDR ${x.st} [${rc}]`, x.on.mdr, P.contraD, 'mdr'), pvL(P.contra, `COMMISSION AGENT ${x.st} [${rc}]`, -x.ag.tot, P.contraD, 'agent'));
   if (rec > 0 && !past) lines.push({ ...pvL(P.temp, `UNDERSALES B/F [${bfd}]`, -rec, P.tempD, 'bf'), d: bfd });
   for (let i = lines.length - 1; i >= 0; i--) if (!lines[i].amtC) lines.splice(i, 1);
-  if (pvMk(x.from) < pvCut(x.to, P) && pvMk(x.to) >= pvCut(x.to, P)) warn.push('Days of two months in one masterlist: previous-month days should go net to ' + P.temp + ' - split the file per month');
+  if (!dd && pvMk(x.from) < pvCut(x.to, P) && pvMk(x.to) >= pvCut(x.to, P)) warn.push('Days of two months in one masterlist: previous-month days should go net to ' + P.temp + ' - split the file per month');
   if (net < 0) warn.push(`NET is short by ${fmtC(-net)} — new undersales goes to the tracker, nothing to pay`);
   if (rec > 0) warn.push(`Recovers ${fmtC(rec)} undersales b/f`);
-  return { key: `ferml|${x.st}|${dmyStr(x.from)}|${dmyStr(x.to)}`, grp: x.st, series: P.series, payee: P.payee, desc: `SALES [${rc}]`, from: x.from, to: x.to, lines, P, srcBank: Math.max(pay, 0), srcLbl: 'NET PAYABLE (masterlist)', file: x.file, warn, skip: pay <= 0 };
+  return { key: `ferml|${x0.st}|${dmyStr(x0.from)}|${dmyStr(x0.to)}`, grp: x0.st, series: P.series, payee: P.payee, desc: `SALES [${rangeText(x0.from, x0.to)}]`, from: x0.from, to: x0.to, lines, P, srcBank: Math.max(pay, 0), srcLbl: 'NET PAYABLE (masterlist)', file: x.file, warn, skip: pay <= 0 };
 }
 function pvFerryVouchers() {
   const out = [], R = S.C && S.C.report; if (!R || typeof computeC !== 'function') return out;
@@ -3681,6 +3708,7 @@ function pvList() {
     const e = PV.ed[v.key] || {};
     const ds = (pvCfg().docset || {})[v.series] || {};
     v.date = (e.date && anyDate(e.date)) || (ds.date && anyDate(ds.date)) || pvNext(v.to, v.P && v.P.lag);
+    if (!e.date && !ds.date && /^ferml\|/.test(v.key)) { const w = toUTC(v.date).getUTCDay(); if (w === 6 || w === 0) v.date = pvNext(v.date, w === 6 ? 2 : 1); }   // shortcut: weekends only, public holidays not known — change the date on the card
     if (v.rb && pvMk(v.date) !== pvCut(v.to, v.P)) { PV.pm = pvMk(v.date); try { const n = v.rb(); if (n) Object.assign(v, { lines: n.lines, warn: n.warn, srcBank: n.srcBank, skip: n.skip }); } catch (er) { console.error(er); } finally { PV.pm = null; } }
     // every line can be changed on its card: account, description, amount, project; removed lines can be put back
     v.lines = v.lines.map((l, i) => { const o = (e.lines || {})[i]; return { ...(o ? { ...l, ...o, edited: true } : l), oi: i }; });
@@ -3762,6 +3790,8 @@ async function pvIngest(file) {
   if (fm) { PV.fer = PV.fer || {}; PV.fer[`${fm.st}|${dKey(fm.from)}|${dKey(fm.to)}`] = fm; Object.assign(chip, { ok: true, kind: `PV · Ferry ${fm.st} (masterlist)`, date: rangeText(fm.from, fm.to), note: `Online NET ${fmtC(fm.on.net)} · agent ${fmtC(fm.ag.tot)}${fm.bf ? ' · b/f ' + fmtC(fm.bf) : ''}` }); return chip; }
   const b = typeof isCompletedSettlement === 'function' && isCompletedSettlement(wb) ? pvReadBus(wb, file.name) : null;
   if (b) { PV.bus[b.term + dmyStr(b.from) + dmyStr(b.to)] = b; Object.assign(chip, { ok: true, kind: `PV · Daily Settlement ${b.term}`, date: rangeText(b.from, b.to), note: `TOTAL BANK IN ${fmtC(b.bankC)}` }); return chip; }
+  const fu = pvReadFiuu(wb, file.name);
+  if (fu) { Object.entries(fu.by).forEach(([s, o]) => Object.assign(PV.fiuu[s] = PV.fiuu[s] || {}, o)); Object.assign(chip, { ok: true, kind: 'JV · FIUU Razer (ferry collection charges)', note: Object.entries(fu.by).map(([s, o]) => `${s} ${Object.keys(o).length} days · charges ${fmtC(Object.values(o).reduce((a, d) => a + d.ch, 0))}`).join(' · ') }); return chip; }
   const ps = pvReadPs(wb, file.name);
   if (ps) { (PV.ps[ps.hw] = PV.ps[ps.hw] || {})[dKey(ps.date)] = ps; Object.assign(chip, { ok: true, kind: `JV · Prolintas ${ps.hw} payout statement`, date: dmyStr(ps.date), note: `Merchant charges ${fmtC(ps.commC)} · sales ${fmtC(ps.amtC)}` }); return chip; }
   const p = pvReadPro(wb, file.name);
@@ -3880,7 +3910,7 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
     else if (a === 'pvlback') { delete (ed(k).del || {})[b.dataset.oi]; renderAll(); }
     else if (a === 'pvlcopy') { const v = pvList().find(x => x.key === k), l = v && v.lines.find(x => b.dataset.xi != null ? x.xi === +b.dataset.xi : x.oi === +b.dataset.oi); if (!l) return; (ed(k).extra = ed(k).extra || []).push({ acc: l.acc, accD: l.accD, desc: l.desc, amtC: l.amtC, ...(l.proj != null ? { proj: l.proj } : {}) }); toast('Line copied — change it at the bottom of the voucher'); renderAll(); }
     else if (a === 'pvlreset') { if (!confirm('Undo every change you made on this voucher (lines, payee, description, payment method)?')) return; ['lines', 'del', 'extra', 'payee', 'desc', 'pm'].forEach(x => delete ed(k)[x]); renderAll(); }
-    else if (a === 'pvclr') { PV.bus = {}; PV.pro = {}; PV.ps = {}; PV.klia = {}; PV.fer = {}; PV.ktm = {}; PV.tbs = {}; PV.ed = {}; S.files = (S.files || []).filter(f => f.module !== 'V'); renderAll(); }
+    else if (a === 'pvclr') { PV.bus = {}; PV.pro = {}; PV.ps = {}; PV.fiuu = {}; PV.klia = {}; PV.fer = {}; PV.ktm = {}; PV.tbs = {}; PV.ed = {}; S.files = (S.files || []).filter(f => f.module !== 'V'); renderAll(); }
     else if (a === 'pvdl') { const l = pvList().filter(v => !v.off), miss = l.filter(v => !v.doc).length, bad = l.filter(v => !v.ok).length; if (miss) { toast(`${miss} voucher(s) have no voucher no. — type the start number`, 'bad'); return; } const noAcc = l.filter(v => v.lines.some(x => !x.acc) || !v.payee).map(v => v.P.label); if (noAcc.length) { toast(`Account code / payee missing for: ${[...new Set(noAcc)].join(', ')} — fill them in Cash Book codes (or untick those vouchers)`, 'bad'); return; } if (bad && !confirm(`${bad} voucher(s) do not match their settlement total. Download anyway?`)) return; await busy('Building Import CashBook…', async () => saveBlob(`IMPORT CASHBOOK PV ${typeof cuToday === 'function' ? cuToday() : pvYYMM(l[0].date)}.xlsx`, await pvXlsx(l))); }
     else if (a === 'pvcopy') { const t = pvTsv(pvList(), b.dataset.v, !!b.dataset.h); try { await navigator.clipboard.writeText(t); toast(`${b.dataset.v}: header + ${t.split('\n').length - 1} rows copied (columns A–AQ) — in AutoCount click Paste from Clipboard`); } catch (er) { toast('Clipboard blocked by the browser', 'bad'); } }
   });
@@ -4452,16 +4482,20 @@ function jvLineDesc(t, v, l, r) {
   if (t === 'PRO') return `SALES [${r}] - PROLINTAS [${v.grp}]`;
   if (t === 'FER') return { sales: `SALES [${r}] - ${st}`, comm: `SALES [${r}] - COMMISSION ${st}`, mdr: `SALES [${r}] - MDR ${st}`, agent: `SALES [${r}] - COMMISSION AGENT ${st}`, bf: `SALES [${l.d}] - UNDERSALES ${st}`, net: `SALES [${r}] - ${st}` }[k] || l.desc;
   if (t === 'FERN') return { sales: `SALES [${r}] - ${st}`, comm: `COMMISION ONLINE [${r}] - ${st}`, mdr: `COMMISION MDR [${r}] - ${st}`, agent: `COMMISION AGENT [${r}] - ${st}`, net: `SALES [${r}] - ${st}` }[k] || l.desc;
+  if (t === 'AGO') return `COMMISSION AGENT ${st} [${r}]`;   // agent tickets only (JV-008/2611)
   return { sales: `SALES [${r}]`, comm: `COMMISION [${r}]`, net: `SALES [${r}]` }[k] || l.desc;   // KLIA: PV wording
 }
 const JV_ORD = { KT: ['sales', 'term', 'pick', 'park', 'adj', 'comm', 'under', 'net'], MS: ['sales', 'term', 'pick', 'park', 'adj', 'comm', 'under', 'net'], KLIA: ['sales', 'comm', 'net'],
-  FER: ['sales', 'net', 'comm', 'mdr', 'agent', 'bf'], FERN: ['sales', 'comm', 'mdr', 'agent', 'net'], PRO: ['sales', 'net', 'comm'] };
+  FER: ['sales', 'net', 'comm', 'mdr', 'agent', 'bf'], FERN: ['sales', 'comm', 'mdr', 'agent', 'net'], AGO: ['net', 'agent'], PRO: ['sales', 'net', 'comm'] };
 function jvEntry(t, v, lines, r, date, why) {
-  const P = v.P, L = lines.filter(l => l.amtC && l.k !== 'loan').map(l => ({ acc: l.acc, accD: l.accD || pvAccD(l.acc), desc: jvLineDesc(t, v, l, r), amtC: l.amtC, proj: l.proj != null ? l.proj : P.proj, k: l.k || 'adj', hw: v.grp }));
+  // Mersing wording: a day with sales reads like the month-end journal (JV-009/2611), agent tickets only "COMMISSION AGENT MERSING [12/11/2026]" (JV-008/2611); Tanjung Gemok keeps JV-005/2610
+  const lv = lines.filter(l => l.amtC && l.k !== 'loan'), ago = /^FERN?$/.test(t) && v.grp === 'MERSING' && lv.length && lv.every(l => l.k === 'agent');
+  const w = ago ? 'AGO' : t === 'FERN' && v.grp === 'MERSING' ? 'FER' : t;
+  const P = v.P, L = lv.map(l => ({ acc: l.acc, accD: l.accD || pvAccD(l.acc), desc: jvLineDesc(w, v, l, r), amtC: l.amtC, proj: l.proj != null ? l.proj : P.proj, k: l.k || 'adj', hw: v.grp }));
   const net = L.reduce((a, l) => a + l.amtC, 0);
-  if (net) L.push({ acc: P.temp, accD: P.tempD, desc: jvLineDesc(t, v, { k: 'net' }, r), amtC: -net, proj: P.proj, k: 'net', hw: v.grp });
-  const o = JV_ORD[t] || []; L.sort((a, b) => (o.indexOf(a.k) + 1 || 50) - (o.indexOf(b.k) + 1 || 50));
-  const st = jvSt(v.grp), head = { KT: `SALES [${r}] - [KT]`, MS: `SALES [${r}] - MS`, PRO: `SALES [${r}] - PROLINTAS`, FER: `SALES [${r}] - ${st}`, FERN: `COMMISION AGENT [${r}] - ${st}`, KLIA: `SALES [${r}] - ${v.payee || v.op || ''}` }[t];
+  if (net) L.push({ acc: P.temp, accD: P.tempD, desc: jvLineDesc(w, v, { k: 'net' }, r), amtC: -net, proj: P.proj, k: 'net', hw: v.grp });
+  const o = JV_ORD[w] || []; L.sort((a, b) => (o.indexOf(a.k) + 1 || 50) - (o.indexOf(b.k) + 1 || 50));
+  const st = jvSt(v.grp), head = { KT: `SALES [${r}] - [KT]`, MS: `SALES [${r}] - MS`, PRO: `SALES [${r}] - PROLINTAS`, FER: `SALES [${r}] - ${st}`, FERN: `COMMISION AGENT [${r}] - ${st}`, AGO: `COMMISSION AGENT ${st} [${r}]`, KLIA: `SALES [${r}] - ${v.payee || v.op || ''}` }[w];
   const warn = [];
   if (t === 'KLIA') warn.push('No posted KLIA journal seen yet — same rule as the others (gross · commission · net to 325-TM13); check before importing');
   if (L.some(l => !l.acc)) warn.push('Account code missing — set it in Cash Book codes');
@@ -4474,7 +4508,9 @@ function jvCollection(t, list, date, C) {
   const st = jvSt(list[0].grp), desc = t === 'CPRO' ? `SALES [${r}] - COLLECTION [PROLINTAS]` : `SALES [${r}] - COLLECTION ${st}`, L = [], hws = [...new Set(list.flatMap(e => e.lines.map(l => l.hw)))];
   const lo = dKey(days[0]), hi = dKey(days[days.length - 1]), warn = [];
   // merchant charges: typed on the card, else the Commission of the bank payout statements (PS_*.xlsx) of those days — every day needed, sales must agree
-  const psMc = hw => { if (t !== 'CPRO') return null; const sd = Object.values((PV.pro || {})[hw] || {}).filter(p => !p.cb && dKey(p.date) >= lo && dKey(p.date) <= hi), ps = (PV.ps || {})[hw] || {};
+  const fiMc = hw => { const F = (PV.fiuu || {})[hw]; if (!F) return null; const ds = Object.values(F).filter(d => dKey(d.date) >= lo && dKey(d.date) <= hi), bill = ds.reduce((a, d) => a + d.bill, 0), g = list.flatMap(e => e.lines).filter(l => l.hw === hw && l.k === 'sales').reduce((a, l) => a + l.amtC, 0);
+    if (bill !== g) { warn.push(`${hw}: FIUU settled ${fmtC(bill)} for ${r}, sales ${fmtC(g)} — check refunds / missing days, or type the charges`); return null; } return ds.reduce((a, d) => a + d.ch, 0); };
+  const psMc = hw => { if (t === 'CFER') return fiMc(hw); if (t !== 'CPRO') return null; const sd = Object.values((PV.pro || {})[hw] || {}).filter(p => !p.cb && dKey(p.date) >= lo && dKey(p.date) <= hi), ps = (PV.ps || {})[hw] || {};
     if (!sd.length) return null; const miss = sd.filter(p => !ps[dKey(p.date)]); if (miss.length) { warn.push(`${hw}: payout statement missing for ${miss.map(p => dmyStr(p.date)).join(', ')}`); return null; }
     const bad = sd.filter(p => ps[dKey(p.date)].amtC !== p.amtC); if (bad.length) { warn.push(`${hw}: payout statement sales differ from the settlement on ${bad.map(p => dmyStr(p.date)).join(', ')}`); return null; }
     return sd.reduce((a, p) => a + ps[dKey(p.date)].commC, 0); };
@@ -4483,7 +4519,7 @@ function jvCollection(t, list, date, C) {
   by.forEach(x => { if (x.mc) L.push({ acc: C.mcAcc, accD: C.mcAccD, desc, amtC: x.mc, proj: x.P.proj, k: 'mc', hw: x.hw }); });
   by.forEach(x => L.push({ acc: x.P.temp, accD: x.P.tempD, desc, amtC: x.gross - (x.mc || 0), proj: x.P.proj, k: 'net', hw: x.hw }));
   const missing = by.filter(x => x.mc == null).map(x => x.hw);
-  return { key: `jvcol|${id}`, t, grp: list[0].grp, P: list[0].P, date, r, desc, lines: L, why: 'Collection from the payout statement', file: '', warn: [...warn, ...(missing.length ? [`Drop the payout statements (PS_*.xlsx) or type the merchant charges (${missing.join(', ')})`] : [])], colId: id, colHws: by.map(x => x.hw), colMc: Object.fromEntries(by.map(x => [x.hw, x.mc])), colAuto: by.filter(x => x.auto).map(x => x.hw), col: true, mcMissing: missing.length > 0, srcRanges: ds };
+  return { key: `jvcol|${id}`, t, grp: list[0].grp, P: list[0].P, date, r, desc, lines: L, why: 'Collection from the payout statement', file: '', warn: [...warn, ...(missing.length ? [`Drop the ${t === 'CFER' ? 'FIUU RAZER workbook' : 'payout statements (PS_*.xlsx)'} or type the merchant charges (${missing.join(', ')})`] : [])], colId: id, colHws: by.map(x => x.hw), colMc: Object.fromEntries(by.map(x => [x.hw, x.mc])), colAuto: by.filter(x => x.auto).map(x => x.hw), col: true, mcMissing: missing.length > 0, srcRanges: ds };
 }
 function jvList() {
   const C = jvCfg(), out = [];
@@ -4491,7 +4527,11 @@ function jvList() {
     const t = jvType(v); if (!t || !v.rb) return;
     const pm = pvMk(v.date);
     // ferry day with nothing to pay: the shortfall goes on the temp account (JV-004/2610)
-    if (t === 'FER' && v.skip) { const s = v.lines.reduce((a, l) => a + (l.amtC || 0), 0); if (s < 0 && pvMk(v.from) === pm) out.push(jvEntry('FERN', v, v.lines, rangeText(v.from, v.to), v.date, 'Nothing to pay: agent commission above online sales — shortfall to the temporary control account')); return; }
+    if (t === 'FER' && v.skip) { const s = v.lines.reduce((a, l) => a + (l.amtC || 0), 0); if (s < 0 && pvMk(v.from) === pm) out.push(jvEntry('FERN', v, v.lines, rangeText(v.from, v.to), v.date, 'Nothing to pay: agent commission above online sales — shortfall to the temporary control account'));
+      // nothing to pay and paid next month (27/11 - 29/11 paid 01/12): the shortfall is booked at the month-end
+      else if (s < 0) jvMonths(v.from, v.to).filter(m => m < pm).forEach(m => { PV.only = m; PV.pm = m; let n = null; try { n = v.rb(); } catch (e) { console.error(e); } finally { PV.only = null; PV.pm = null; }
+        if (n && n.lines.length) out.push(jvEntry('FERN', v, n.lines, jvSpan(v, m), jvEom(m), `Nothing to pay, days of ${PV_MON[m % 100 - 1]} — shortfall to the temporary control account at the month-end`)); });
+      return; }
     if (v.off) return;
     jvMonths(v.from, v.to).filter(m => m < pm).forEach(m => {
       PV.only = m; PV.pm = m; let n = null;
@@ -4510,7 +4550,7 @@ function jvList() {
   // collection journals: one per month-end date for Prolintas, one per station for the ferry
   const col = [], byDate = new Map();
   all.filter(e => e.t === 'PRO' || e.t === 'FER').forEach(e => { const k = (e.t === 'PRO' ? 'CPRO' : 'CFER|' + e.grp) + '|' + dKey(e.date); if (!byDate.has(k)) byDate.set(k, []); byDate.get(k).push(e); });
-  byDate.forEach((list, k) => col.push(jvCollection(k.startsWith('CPRO') ? 'CPRO' : 'CFER', list, list[0].date, C)));
+  byDate.forEach((list, k) => { const j = jvCollection(k.startsWith('CPRO') ? 'CPRO' : 'CFER', list, list[0].date, C); if (j.lines.length) col.push(j); });   // agent-only month-end: no sales to collect
   const res = [...all, ...col];
   // order like the team numbers them: Prolintas, its collection, ferry, collection, KT, MS, KLIA, ferry days with nothing to pay
   const ord = { PRO: 1, CPRO: 2, FER: 3, CFER: 4, KT: 5, MS: 6, KLIA: 7, FERN: 8 };
@@ -7184,7 +7224,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v76';
+const SE_VER = 'v77';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
