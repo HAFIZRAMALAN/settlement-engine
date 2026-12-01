@@ -4533,7 +4533,7 @@ const JV_GRPS = [['ALL', 'All journals'], ['KT', 'Kuala Terengganu'], ['MS', 'Me
 function jvCard(e) {
   const id = esc(e.key), C = jvCfg(), money = c => c ? fmtC(c) : '';
   return `<section class="pvc jvc${e.off ? ' off' : ''}" data-k="${id}">
-  <div class="pvh"><label class="pvon"><input type="checkbox" data-act="jvoff" data-k="${id}" ${e.off ? '' : 'checked'}> Include</label><span class="pvsrc">${esc(e.why || '')}</span></div>
+  <div class="pvh"><label class="pvon"><input type="checkbox" data-act="jvoff" data-k="${id}" ${e.off ? '' : 'checked'}> Include</label><span class="jvtag ${e.col ? 'col' : e.t === 'FERN' ? 'nop' : 'me'}">${e.col ? 'Collection' : e.t === 'FERN' ? 'No payment day' : 'Month-end'}</span><span class="jvprj">${esc(e.t === 'PRO' || e.t === 'CPRO' ? 'Prolintas' : (e.P && e.P.label) || e.grp)}</span><span class="pvsrc" style="margin-left:auto">${esc(e.why || '')}</span></div>
   <div class="pvtop">
     <div class="pvf"><label>Description</label><input class="in w b" data-act="jvhd" data-f="desc" data-k="${id}" value="${esc(e.desc)}"></div>
     <div class="pvf r"><label>Journal Voucher No</label><input class="in" data-act="jvno" data-k="${id}" value="${esc(e.doc)}" placeholder="set start no." size="14"></div>
@@ -4541,9 +4541,9 @@ function jvCard(e) {
     <div class="pvf r"><label>Date</label><input class="in" data-act="jvdate" data-k="${id}" value="${esc(dmyStr(e.date))}" size="11"></div>
   </div>
   <h4 class="pvt jvt">Journal Entry</h4>
-  <table class="t dense pvl jvl"><tr><th>Acc. No.</th><th>Account Desc.</th><th>Description</th><th>Proj. No.</th><th class="r">DR</th><th class="r">CR</th></tr>
+  <div class="scroll"><table class="t dense pvl jvl"><tr><th>Acc. No.</th><th>Account Desc.</th><th>Description</th><th>Proj. No.</th><th class="r">DR</th><th class="r">CR</th></tr>
   ${e.lines.map(l => `<tr class="${l.k === 'net' ? 'net' : ''}"><td class="${l.acc ? '' : 'miss'}">${esc(l.acc || 'set code')}</td><td class="muted">${esc(l.accD || '')}</td><td>${esc(l.desc)}</td><td>${esc(l.proj || '')}</td><td class="r">${money(Math.max(l.amtC, 0))}</td><td class="r">${money(Math.max(-l.amtC, 0))}</td></tr>`).join('')}
-  <tr class="tot"><td colspan="4" class="r"><b>Total</b></td><td class="r"><b>${fmtC(e.dr)}</b></td><td class="r"><b>${fmtC(e.cr)}</b></td></tr></table>
+  <tr class="tot"><td colspan="4" class="r"><b>Total</b></td><td class="r"><b>${fmtC(e.dr)}</b></td><td class="r"><b>${fmtC(e.cr)}</b></td></tr></table></div>
   ${e.col ? `<div class="jvmc"><b>Merchant charges</b> <small class="muted">from the payout statement</small>${e.colHws.map(hw => `<label>${esc(hw)} <input class="in r" data-act="jvmc" data-id="${esc(e.colId)}" data-hw="${esc(hw)}" value="${C.mc[e.colId] && C.mc[e.colId][hw] != null ? (C.mc[e.colId][hw] / 100).toFixed(2) : ''}" placeholder="0.00" size="9"></label>`).join('')}</div>` : ''}
   <div class="pvfoot"><div>${e.warn.map(w => `<span class="pill warnp">${esc(w)}</span>`).join(' ')}</div>
   <div class="pvtot"><span class="${e.ok ? 'ok' : 'bad'}">${e.ok ? 'Balanced ✓' : `Not balanced · DR ${fmtC(e.dr)} CR ${fmtC(e.cr)}`}</span>${e.t !== 'FERN' && !e.col ? `<span class="muted">Net to ${esc(e.P.temp)} ${fmtC(Math.abs(e.net || 0))}</span>` : ''}</div></div></section>`;
@@ -4585,7 +4585,11 @@ EXT.render.J = function renderJ() {
 
 if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
   const st = document.createElement('style');
-  st.textContent = `.jvt{color:var(--pri,#0a7b8b)}.jvl td{vertical-align:middle}.jvl tr.net td{background:color-mix(in srgb,var(--pri) 6%,transparent);font-weight:600}.jvl tr.tot td{border-top:2px solid var(--line)}
+  st.textContent = `.jvt{color:var(--pri,#0a7b8b);letter-spacing:.02em}.jvc .pvh{gap:10px;flex-wrap:wrap}
+  .jvtag{font-size:.7rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:3px 8px;border-radius:999px;background:color-mix(in srgb,var(--pri) 12%,transparent);color:var(--pri)}
+  .jvtag.col{background:color-mix(in srgb,#7a5af8 14%,transparent);color:#6941c6}.jvtag.nop{background:color-mix(in srgb,#f79009 16%,transparent);color:#b54708}
+  .jvprj{font-weight:600;color:var(--ink)}.jvl td.r,.jvl th.r{font-family:var(--fm,monospace);font-variant-numeric:tabular-nums;white-space:nowrap}.jvl td:nth-child(3){min-width:280px}
+  @media(max-width:760px){.pvtop{grid-template-columns:minmax(0,1fr)!important}.pvf{flex-wrap:wrap;gap:4px 10px}.pvf.r{justify-content:flex-start}.pvtop .in.w{min-width:0!important;width:100%}.pvf label{min-width:auto}.pvc{padding:12px}}.jvl td{vertical-align:middle}.jvl tr.net td{background:color-mix(in srgb,var(--pri) 6%,transparent);font-weight:600}.jvl tr.tot td{border-top:2px solid var(--line)}
   .jvmc{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:4px 0 10px;padding:10px 12px;border:1px dashed var(--line);border-radius:8px}.jvmc label{display:flex;gap:6px;align-items:center;font-size:.85rem}`;
   document.head.appendChild(st);
   const ed = k => JV.ed[k] = JV.ed[k] || {};
@@ -7100,7 +7104,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K') && !document.querySelector('.rvm')) { e.preventDefault(); palette(); } });
 
   /* ---------- feedback notes: the team writes problems / improvements; copied as one block to paste to the developer ---------- */
-  const VER = 'v73';
+  const VER = 'v74';
   const FB = { notes: [], errs: [], who: '' };
   const stamp = d => { const p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
   const logErr = m => { m = String(m || '').slice(0, 300); if (!m) return; FB.errs.push(`${stamp(new Date())} ${m}`); FB.errs = FB.errs.slice(-15); DB.set('fbErrs', FB.errs); };
@@ -7159,7 +7163,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v73';
+const SE_VER = 'v74';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -7802,6 +7806,8 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
   html .card{padding:16px!important}
   html .kpis{grid-template-columns:1fr!important}
   html .drop.hero .hsub{display:none!important}
+  html #chips .chip{max-width:100%;flex-wrap:wrap;height:auto!important;row-gap:2px}html #chips .chip em{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  html main table.t{display:block;max-width:100%;overflow-x:auto}
   html .stats .stat{flex:1 1 130px}
 }
 @media(max-width:440px){html .thm{display:none!important}html .brand b{font-size:.88rem!important}}
