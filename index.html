@@ -5038,6 +5038,11 @@ function mlEml(e) {
   return new Blob([L.join('\r\n')], { type: 'message/rfc822' });
 }
 const mlFile = e => ((e.subject || 'email') + (e.op || e.unknownOp || (e.per && e.title) ? ' - ' + (e.op || e.title) : '')).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) + '.eml';
+// ferry SALES MASTERLIST: NET PAYABLE = online NET − agent charge (null when the file is not a masterlist)
+async function mlFerPay(a) {
+  if (!/SALES MASTERLIST/i.test(a.name) || typeof pvReadFerryML !== 'function') return null;
+  try { const x = pvReadFerryML(await loadXlsx(a.buf), a.name); return x ? x.on.net - x.ag.tot : null; } catch (er) { return null; }
+}
 function mlProblems(e) {
   const p = [];
   if (e.unknownOp) p.push(`“${e.unknownOp}” is not in the email directory — choose the operator below`);
@@ -5046,7 +5051,8 @@ function mlProblems(e) {
   if (/\{[A-Z0-9]+\}/.test(e.subject + e.text)) p.push('A {token} was not filled');
   if (e.id !== 'EMERGE') {
     if (!e.att.length) p.push('No attachment');
-    else (e.need || []).forEach(([re, lab]) => { if (!e.att.some(a => new RegExp(re, 'i').test(a.name))) p.push('Missing attachment: ' + lab); });
+    else { const ml = e.att.filter(a => a.pay != null), noPay = ml.length && ml.every(a => a.pay <= 0);   // nothing to pay (NET PAYABLE ≤ 0): no bank transfer, so no Debit Advice
+      (e.need || []).forEach(([re, lab]) => { if (noPay && /debit advice/i.test(lab)) return; if (!e.att.some(a => new RegExp(re, 'i').test(a.name))) p.push('Missing attachment: ' + lab); }); }
   }
   return p.concat(mlDateProblems(e));
 }
@@ -5177,6 +5183,7 @@ async function mlAddFiles(files, quiet) {
     if (r.kind === 'skip') { skip.push(`${f.name} (${r.why})`); continue; }
     const id = r.id || curId(); if (!id) { skip.push(f.name); continue; }
     const a = { name: f.name, size: f.size, buf: await f.arrayBuffer(), op: r.op || (id === 'KLIA' ? ML.kop : '') };
+    a.pay = await mlFerPay(a);
     const L = ML.att[id] = ML.att[id] || []; const i = L.findIndex(x => x.name === a.name); if (i >= 0) L.splice(i, 1); L.push(a);
     if (id === 'KLIA' && a.op) ML.kon[a.op] = true;
     // the date in the file name becomes the email date
@@ -5355,7 +5362,7 @@ let ML_HF = null;
     const c = mlCfg();
     if (a === 'mlpick') {
       const id = t.dataset.id, op = t.dataset.op, fs = [...t.files]; t.value = '';
-      for (const f of fs) { const r = mlRoute(f.name) || {}; const x = { name: f.name, size: f.size, buf: await f.arrayBuffer(), op: r.op || op || (id === 'KLIA' ? ML.kop : '') }; (ML.att[id] = ML.att[id] || []).push(x); }
+      for (const f of fs) { const r = mlRoute(f.name) || {}; const x = { name: f.name, size: f.size, buf: await f.arrayBuffer(), op: r.op || op || (id === 'KLIA' ? ML.kop : '') }; x.pay = await mlFerPay(x); (ML.att[id] = ML.att[id] || []).push(x); }
       renderAll(); return;
     }
     if (a === 'mldate') { const id = t.dataset.id; mlDates(id); ML.d[id][t.dataset.k] = t.value; ML.edit = {}; }
@@ -7224,7 +7231,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v77';
+const SE_VER = 'v78';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
