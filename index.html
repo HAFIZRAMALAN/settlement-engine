@@ -4489,7 +4489,7 @@ const JV_ORD = { KT: ['sales', 'term', 'pick', 'park', 'adj', 'comm', 'under', '
   FER: ['sales', 'net', 'comm', 'mdr', 'agent', 'bf'], FERN: ['sales', 'comm', 'mdr', 'agent', 'net'], AGO: ['net', 'agent'], PRO: ['sales', 'net', 'comm'] };
 function jvEntry(t, v, lines, r, date, why) {
   // Mersing wording: a day with sales reads like the month-end journal (JV-009/2611), agent tickets only "COMMISSION AGENT MERSING [12/11/2026]" (JV-008/2611); Tanjung Gemok keeps JV-005/2610
-  const lv = lines.filter(l => l.amtC && l.k !== 'loan'), ago = /^FERN?$/.test(t) && v.grp === 'MERSING' && lv.length && lv.every(l => l.k === 'agent');
+  const lv = lines.filter(l => l.amtC && l.k !== 'loan'), ago = /^FERN?$/.test(t) && /^(MERSING|TANJUNG GEMOK)$/.test(v.grp) && lv.length && lv.every(l => l.k === 'agent');
   const w = ago ? 'AGO' : t === 'FERN' && v.grp === 'MERSING' ? 'FER' : t;
   const P = v.P, L = lv.map(l => ({ acc: l.acc, accD: l.accD || pvAccD(l.acc), desc: jvLineDesc(w, v, l, r), amtC: l.amtC, proj: l.proj != null ? l.proj : P.proj, k: l.k || 'adj', hw: v.grp }));
   const net = L.reduce((a, l) => a + l.amtC, 0);
@@ -4835,7 +4835,7 @@ const ML_TPL0 = {
   KLIA: { name: 'KLIA TQMS · per operator', when: 'klia', back: 2, per: 'klia', to: '', cc: 'Kelvin Chew; Yee Hew Fai; Chong Ling Chien', subject: 'SETTLEMENT KLIA TQMS {K1} - {K2} (12.00am - 12.00am) [{OP}]', body: ML_KLIA_DA, body2: ML_KLIA_BANK, sig: 'SITI', files: 'Debit Advice - ALM ….pdf · ALM INTEGRATION ….xlsx · OPERATOR SETTLEMENT REPORT ….xlsx — each file goes to the operator whose tag / code is in its name' },
   KTMB: { name: 'KTMB · ETS & Komuter', when: 'days', back: 2, to: 'TCB - Nurul Afwani Nokman <afwani@tenangcapital.com>; TCB - Suraini Dahalan', cc: 'Kelvin Chew; Yee Hew Fai; Chong Ling Chien; Muhammad Nurhafiz Mohd Ramalan', subject: 'SETTLEMENT KTMB {DATES} - ETS & KOMUTER', body: 'Dear Sir/Madam,\n\nPlease find attached the Revenue Sharing Report ETS & Komuter dated {DATES} for your reference.\n\nKindly be informed that the payment advice will be sent automatically by the bank once the payment has been processed.\n\nShould you require any additional information or assistance, please do not hesitate to contact us.\n\nThank you.', sig: 'DEPT', need: [['RevenueSharing.*\\bETS\\b', 'RevenueSharingReportPdf ETS dd.pdf'], ['RevenueSharing.*KOMUTER', 'RevenueSharingAFCReportPdf KOMUTER dd.pdf']] },
   MERSING: { name: 'Ferry · Mersing', when: 'day', back: 1, to: 'bluewater_express@yahoo.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Mersing {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Mersing for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know of any discrepancy within three (3) working days.\n\nThank you.', sig: 'DEPT', need: [['MERSING SALES MASTERLIST', 'MERSING SALES MASTERLIST yymmdd.xlsx'], ['^Debit Advice - MERSING', 'Debit Advice - MERSING ddmmyyyy.pdf']] },
-  TG: { name: 'Ferry · Tanjung Gemok', when: 'day', back: 1, to: 'bluewaterexpress01@gmail.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Tanjung Gemok {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Tanjung Gemok for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know if there is any discrepancy.\n\nThank you.', sig: 'DEPT', files: 'TANJUNG GEMOK SALES MASTERLIST yymmdd.xlsx · Debit Advice - TANJUNG GEMOK ddmmyyyy.pdf' },
+  TG: { name: 'Ferry · Tanjung Gemok', when: 'day', back: 1, to: 'bluewaterexpress01@gmail.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Tanjung Gemok {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Tanjung Gemok for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know if there is any discrepancy.\n\nThank you.', sig: 'DEPT', files: 'TANJUNG GEMOK SALES MASTERLIST yymmdd.xlsx · Debit Advice - TANJUNG GEMOK ddmmyyyy.pdf', need: [['(TANJUNG|TJG|TJ)[ _]GEMOK[ _]SALES[ _]MASTERLIST', 'TANJUNG GEMOK SALES MASTERLIST yymmdd.xlsx'], ['^Debit Advice.*(TANJUNG|TJG|TJ GEMOK|- *TG)', 'Debit Advice - TANJUNG GEMOK ddmmyyyy.pdf']] },
   CASHLESS: { name: 'Cashless sales report · per operator', when: 'range', back: 0, per: 'cash', to: '', cc: 'Fazniel Nasyraaf Abdul Rauf; Muhammad Nurhafiz Mohd Ramalan; Aliff Haiqal Bin Badrul Hisyam; Tan Shou Chuan', subject: 'CASHLESS SALES REPORT {FROM} - {TO}', body: 'Dear Sir/Madam,\n\nPlease find attached the sales report for CASHLESS covering the period from {FROM} - {TO}.\nKindly let us know if you require any further information or clarification.\n\nThank you.', sig: 'DEPT', files: 'Reports 09-15 Nov 2026.zip (or the CASHLESS <operator> ddmmyy-ddmmyy.pdf files) — one email per operator, email from Bus Operators Summary (Bank in template CASHLESS)' },
   SBST: { name: 'SBST & MY30 sales report · per operator', when: 'range', back: 0, per: 'cash', to: '', cc: 'Fazniel Nasyraaf Abdul Rauf; Tan Shou Chuan; Aliff Haiqal Bin Badrul Hisyam', subject: 'Submission of SBST & MY30 Sales Report {FROM} - {TO}', body: 'Dear Sir/Madam,\n\nPlease find attached the sales report for SBST & MY30 covering the period from {FROM} - {TO}.\nKindly let us know if you require any further information or clarification.\n\nThank you.', sig: 'DEPT', files: 'Same Reports zip — the SBST MY30 <operator> ….pdf files, one email per operator' }
 };
@@ -5040,7 +5040,7 @@ function mlEml(e) {
 const mlFile = e => ((e.subject || 'email') + (e.op || e.unknownOp || (e.per && e.title) ? ' - ' + (e.op || e.title) : '')).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) + '.eml';
 // ferry SALES MASTERLIST: NET PAYABLE = online NET − agent charge (null when the file is not a masterlist)
 async function mlFerPay(a) {
-  if (!/SALES MASTERLIST/i.test(a.name) || typeof pvReadFerryML !== 'function') return null;
+  if (!/SALES[ _]MASTERLIST/i.test(a.name) || typeof pvReadFerryML !== 'function') return null;
   try { const x = pvReadFerryML(await loadXlsx(a.buf), a.name); if (!x) return null; a.fer = { net: x.on.net - x.ag.tot, bf: x.bf || 0 }; return a.fer.net; } catch (er) { return null; }
 }
 // ferry email wording as sent (Mersing 02/11/2026: negative balance · 05/11/2026: undersales b/f fully recovered)
@@ -7241,7 +7241,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v79';
+const SE_VER = 'v80';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -7592,6 +7592,7 @@ document.addEventListener('change', async e => {
     side: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>',
     up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
     file: '<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z"/><path d="M14 3.5v5h5"/>',
+    jv: '<path d="M5 4.5h11.5a2 2 0 0 1 2 2v13H7a2 2 0 0 1-2-2z"/><path d="M5 17.5a2 2 0 0 1 2-2h11.5"/><path d="M9 8h6M9 11.5h4"/>',
     upl: '<path d="M12 15.5V4.5M7.5 9L12 4.5 16.5 9"/><path d="M4.5 15.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/>',
     key: '<rect x="3.5" y="6.5" width="17" height="11" rx="2"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/>',
@@ -7641,12 +7642,13 @@ html .shell{grid-template-columns:252px minmax(0,1fr);transition:grid-template-c
 html #side{top:56px!important;height:calc(100vh - 56px)!important;background:var(--bg)!important;border-right:1px solid var(--line)!important;padding:10px 10px 24px!important;display:flex;flex-direction:column}
 #tabs{flex:1}
 html #tabs .top1{border:0!important;padding:0 0 4px!important;margin:0 0 4px!important}
-html #tabs .grp{display:flex;align-items:center;gap:9px;font-size:.7rem!important;font-weight:600!important;letter-spacing:.07em!important;color:var(--mut)!important;padding:14px 8px 6px!important;border-radius:6px;text-transform:uppercase}
+html #tabs .grp{display:flex;align-items:center;gap:9px;font-size:.72rem!important;font-weight:700!important;letter-spacing:.07em!important;color:color-mix(in srgb,var(--ink) 78%,var(--mut))!important;padding:14px 8px 6px!important;border-radius:6px;text-transform:uppercase}
 html #tabs .grp:hover{background:none!important;color:var(--ink)!important}
 html #tabs .grp>span:first-child{display:flex;align-items:center;gap:9px;flex:1;color:inherit!important}
 html #tabs .grp.act{color:var(--ink)!important}html #tabs .grp.act .pi{color:var(--pri)}
 html #tabs .grp .chev{font-size:.7rem;opacity:.6;margin-left:auto}
 html #tabs .grp+.gbody{border:0!important;padding:0 0 2px!important}
+html #tabs .gbody button:not(.on){color:color-mix(in srgb,var(--ink) 82%,var(--mut))!important}html #tabs .gbody button:not(.on):hover{color:var(--ink)!important}
 html #tabs button{height:auto;min-height:32px;padding:6px 10px 6px 33px!important;margin:1px 0!important;border-radius:7px!important;font-size:.875rem!important;font-weight:450!important;color:var(--ink)!important;opacity:.86;background:none!important;box-shadow:none!important}
 html #tabs button.home{padding-left:8px!important;opacity:1;font-weight:500!important;display:flex;gap:9px;justify-content:flex-start}
 html #tabs button.home .tn{display:flex!important;align-items:center;gap:9px}
