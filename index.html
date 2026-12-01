@@ -4576,7 +4576,8 @@ EXT.render.J = function renderJ() {
   h += `<section class="card"><h3>JV No</h3><p class="hint">JV No = <b>${esc(jvCfg().code)}</b> + 3-digit running no. + / + <b>YYMM</b> of the journal date (e.g. <code>JV-048/2610</code>). Type the first number of each month — the journals follow in order (Prolintas, collection, ferry, KT, MS, KLIA).</p>
   ${jvNumbering(all) || '<span class="muted">No journals yet.</span>'}
   <div class="actions"><button class="btn pri" data-act="jvdl">⬇ Import JV (.xlsx)</button><button class="btn" data-act="jvcopy" data-h="1" title="Header row + journals, columns A to S">Copy for AutoCount</button><span class="sp"></span></div>
-  <p class="hint"><b>AutoCount → General Ledger → Journal Entry → Import:</b> click <b>Copy for AutoCount</b>, then <b>Paste from Clipboard</b> — or select from cell <b>A3</b> (header row, starting at column A) to column <b>S</b> of the last row in the Excel file. The first time, check one journal after import; if AutoCount names a column it does not know, tell me the message.</p></section>`;
+  <p class="jvwarn">⚠ Paste in <b>G/L → Import Journal Entry</b> — <u>not</u> Import Cash Book (Cash Book asks for Doc Type / Amount and shows every row as Error).</p>
+  <p class="hint"><b>AutoCount → G/L → Import Journal Entry:</b> click <b>Copy for AutoCount</b>, then <b>Paste from Clipboard</b> — or select from cell <b>A3</b> (header row, starting at column A) to column <b>S</b> of the last row in the Excel file. The first time, check one journal after import; if AutoCount names a column it does not know, tell me the message.</p></section>`;
   if (!list.length) { panel().innerHTML = h + empty('No month-end journal yet', 'Drop the finished settlement files whose days end a month (e.g. DAILY SETTLEMENT KT 261030-261101, SETTLEMENT PROLINTAS SILK 261030) — journals come from the same files as Import Cashbook. Ferry days with nothing to pay appear by themselves.'); return; }
   const on = list.filter(e => !e.off), bad = on.filter(e => !e.ok).length, noNo = on.filter(e => !e.doc).length;
   h += `<div class="stats">${stat('Journals', on.length)}${stat('Total DR', fmtC(on.reduce((a, e) => a + e.dr, 0)), 'hl')}${stat('Not balanced', bad, bad ? 'bad' : '')}${stat('Without JV no.', noNo, noNo ? 'bad' : '')}</div>`;
@@ -4590,14 +4591,14 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
   .jvtag.col{background:color-mix(in srgb,#7a5af8 14%,transparent);color:#6941c6}.jvtag.nop{background:color-mix(in srgb,#f79009 16%,transparent);color:#b54708}
   .jvprj{font-weight:600;color:var(--ink)}.jvl td.r,.jvl th.r{font-family:var(--fm,monospace);font-variant-numeric:tabular-nums;white-space:nowrap}.jvl td:nth-child(3){min-width:280px}
   @media(max-width:760px){.pvtop{grid-template-columns:minmax(0,1fr)!important}.pvf{flex-wrap:wrap;gap:4px 10px}.pvf.r{justify-content:flex-start}.pvtop .in.w{min-width:0!important;width:100%}.pvf label{min-width:auto}.pvc{padding:12px}}.jvl td{vertical-align:middle}.jvl tr.net td{background:color-mix(in srgb,var(--pri) 6%,transparent);font-weight:600}.jvl tr.tot td{border-top:2px solid var(--line)}
-  .jvmc{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:4px 0 10px;padding:10px 12px;border:1px dashed var(--line);border-radius:8px}.jvmc label{display:flex;gap:6px;align-items:center;font-size:.85rem}`;
+  .jvwarn{margin:10px 0 4px;padding:9px 12px;border-radius:8px;background:color-mix(in srgb,#f79009 14%,transparent);font-size:.88rem}.jvmc{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:4px 0 10px;padding:10px 12px;border:1px dashed var(--line);border-radius:8px}.jvmc label{display:flex;gap:6px;align-items:center;font-size:.85rem}`;
   document.head.appendChild(st);
   const ed = k => JV.ed[k] = JV.ed[k] || {};
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act;
     if (a === 'jvsel') { JV.sel = b.dataset.v; renderAll(); }
     else if (a === 'jvdl') { const l = jvList().filter(x => !x.off); if (!l.length) { toast('No journal ticked', 'bad'); return; } if (l.some(x => !x.doc)) { toast('Type the start JV no. of each month', 'bad'); return; } if (l.some(x => x.lines.some(y => !y.acc))) { toast('Account code missing on a journal — set it in Cash Book codes', 'bad'); return; } const nb = l.filter(x => !x.ok).length; if (nb && !confirm(`${nb} journal(s) are not balanced. Download anyway?`)) return; await busy('Building Import JV…', async () => saveBlob(`IMPORT JV ${typeof cuToday === 'function' ? cuToday() : pvYYMM(l[0].date)}.xlsx`, await jvXlsx(l))); }
-    else if (a === 'jvcopy') { const l = jvList(); if (l.some(x => !x.off && !x.doc)) { toast('Type the start JV no. of each month first', 'bad'); return; } const t = jvTsv(l, !!b.dataset.h); try { await navigator.clipboard.writeText(t); toast(`Header + ${t.split('\n').length - 1} rows copied (columns A–S) — in AutoCount Journal Entry import, Paste from Clipboard`); } catch (er) { toast('Clipboard blocked by the browser', 'bad'); } }
+    else if (a === 'jvcopy') { const l = jvList(); if (l.some(x => !x.off && !x.doc)) { toast('Type the start JV no. of each month first', 'bad'); return; } const t = jvTsv(l, !!b.dataset.h); try { await navigator.clipboard.writeText(t); toast(`Header + ${t.split('\n').length - 1} rows copied (columns A–S) — AutoCount: G/L → Import Journal Entry (not Import Cash Book) → Paste from Clipboard`); } catch (er) { toast('Clipboard blocked by the browser', 'bad'); } }
   });
   document.addEventListener('change', e => {
     const t = e.target, a = t.dataset.act, k = t.dataset.k; if (!a || !/^jv/.test(a)) return;
@@ -7104,7 +7105,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K') && !document.querySelector('.rvm')) { e.preventDefault(); palette(); } });
 
   /* ---------- feedback notes: the team writes problems / improvements; copied as one block to paste to the developer ---------- */
-  const VER = 'v74';
+  const VER = 'v75';
   const FB = { notes: [], errs: [], who: '' };
   const stamp = d => { const p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
   const logErr = m => { m = String(m || '').slice(0, 300); if (!m) return; FB.errs.push(`${stamp(new Date())} ${m}`); FB.errs = FB.errs.slice(-15); DB.set('fbErrs', FB.errs); };
@@ -7163,7 +7164,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v74';
+const SE_VER = 'v75';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
