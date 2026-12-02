@@ -3870,7 +3870,7 @@ EXT.load.push(async () => { PV.cfg = await DB.get('pvCfg', null); pvCfg(); });
 
 /* ---------------- screen ---------------- */
 const PV_GRPS = [['ALL', 'All vouchers'], ['KT', 'Kuala Terengganu'], ['MS', 'Melaka Sentral'], ['PRO', 'Prolintas'], ['KLIA', 'KLIA TQMS'], ['FERRY', 'Ferry'], ['TBS', 'TBS'], ['SET', 'Codes & numbering']];
-const pvInGrp = (v, g) => g === 'ALL' || v.grp === g || (g === 'PRO' && (v.grp === 'SILK' || v.grp === 'LKSA')) || (g === 'FERRY' && /^fer(ry|ml)\|/.test(v.key)) || (g === 'TBS' && v.grp === 'TBS') || (g === 'QRWP' && (v.grp === 'QRNSS' || v.grp === 'WAVPAY'));
+const pvInGrp = (v, g) => g === 'ALL' || v.grp === g || (g === 'PRO' && (v.grp === 'SILK' || v.grp === 'LKSA')) || (g === 'FERRY' && /^fer(ry|ml)\|/.test(v.key)) || (g === 'TBS' && v.grp === 'TBS');
 function pvCard(v) {
   const e = PV.ed[v.key] || {}, money = c => fmtC(c), id = esc(v.key);
   const bad = !v.ok, diff = v.srcBank != null ? v.total - v.manC - v.srcBank : 0;
@@ -4539,7 +4539,7 @@ const jvMonths = (a, b) => { const o = []; for (let m = pvMk(a); m <= pvMk(b); m
 const jvSpan = (v, m) => rangeText(pvMk(v.from) === m ? v.from : { y: Math.floor(m / 100), m: m % 100, d: 1 }, pvMk(v.to) === m ? v.to : jvEom(m));
 const jvSt = g => g === 'TANJUNG GEMOK' ? 'TG' : g;
 const jvType = v => /^bus\|KT\|/.test(v.key) ? 'KT' : /^bus\|MS\|/.test(v.key) ? 'MS' : /^pro\|/.test(v.key) ? 'PRO' : /^fer(ml|ry)\|/.test(v.key) ? 'FER' : /^klia\|/.test(v.key) ? 'KLIA' : '';
-const jvGrp = e => ({ KT: 'KT', MS: 'MS', PRO: 'PRO', FER: 'FERRY', FERN: 'FERRY', KLIA: 'KLIA', CPRO: 'PRO', CFER: 'FERRY', CQR: 'QRWP', CWP: 'QRWP' })[e.t] || 'ALL';
+const jvGrp = e => ({ KT: 'KT', MS: 'MS', PRO: 'PRO', FER: 'FERRY', FERN: 'FERRY', KLIA: 'KLIA', CPRO: 'PRO', CFER: 'FERRY' })[e.t] || 'ALL';
 // wording of each line, as in the posted journals
 function jvLineDesc(t, v, l, r) {
   const st = jvSt(v.grp), k = l.k;
@@ -4617,7 +4617,7 @@ function jvList() {
   const col = [], byDate = new Map();
   all.filter(e => e.t === 'PRO' || e.t === 'FER').forEach(e => { const k = (e.t === 'PRO' ? 'CPRO' : 'CFER|' + e.grp) + '|' + dKey(e.date); if (!byDate.has(k)) byDate.set(k, []); byDate.get(k).push(e); });
   byDate.forEach((list, k) => { const j = jvCollection(k.startsWith('CPRO') ? 'CPRO' : 'CFER', list, list[0].date, C); if (j.lines.length) col.push(j); });   // agent-only month-end: no sales to collect
-  const res = [...all, ...col, ...(typeof qwJvs === 'function' ? qwJvs(C) : [])];   // QR NSS · WavPay collection (ext/qrwave.js)
+  const res = [...all, ...col];
   // order like the team numbers them: Prolintas, its collection, ferry, collection, KT, MS, KLIA, ferry days with nothing to pay
   const ord = { PRO: 1, CPRO: 2, FER: 3, CFER: 4, KT: 5, MS: 6, KLIA: 7, FERN: 8 };
   res.forEach(e => { const x = JV.ed[e.key] || {}; if (x.date) { const d = anyDate(x.date); if (d) e.date = d; } if (x.desc != null) e.desc = x.desc; e.off = x.off != null ? x.off : !!(e.col && e.mcMissing); e.dr = e.lines.reduce((a, l) => a + Math.max(l.amtC, 0), 0); e.cr = e.lines.reduce((a, l) => a + Math.max(-l.amtC, 0), 0); e.ok = e.dr === e.cr && e.dr > 0; });
@@ -4655,7 +4655,7 @@ function jvTsv(list, head) {
 { const i = TABS.findIndex(t => t[0] === 'V'); TABS.splice(i < 0 ? TABS.length : i + 1, 0, ['J', 'Import JV', 'AutoCount journal entries']); }
 
 /* ---------------- screen ---------------- */
-const JV_GRPS = [['ALL', 'All journals'], ['KT', 'Kuala Terengganu'], ['MS', 'Melaka Sentral'], ['PRO', 'Prolintas'], ['FERRY', 'Ferry'], ['KLIA', 'KLIA TQMS'], ['QRWP', 'QR NSS · WavPay'], ['SET', 'Journal settings']];
+const JV_GRPS = [['ALL', 'All journals'], ['KT', 'Kuala Terengganu'], ['MS', 'Melaka Sentral'], ['PRO', 'Prolintas'], ['FERRY', 'Ferry'], ['KLIA', 'KLIA TQMS'], ['SET', 'Journal settings']];
 function jvCard(e) {
   const id = esc(e.key), C = jvCfg(), money = c => c ? fmtC(c) : '';
   return `<section class="pvc jvc${e.off ? ' off' : ''}" data-k="${id}">
@@ -6021,10 +6021,6 @@ document.addEventListener('change', async e => {
    - Import JV, collection per sales month: CR sales (sales − refund) · DR 733-0000 MDR / fee · DR temp net (rule of JV-015 / JV-021) */
 const QW = { qr: {}, wp: {}, bank: {}, tct: {}, mQr: null, mWp: null, from: '' };
 const QW_QRREF = /^DNQR(\d{4})(\d{2})(\d{2})576432$/;
-PV_DEF.QRNSS = { label: 'QR NSS (RevPay)', series: 'OR', payee: 'REVENUE SOLUTION SDN BHD', proj: 'KTM', acc: '', contra: '', temp: '', pm: 'MAYBANK - PUTRA INDA', by: 'TRANSFER', bc: 0, float: 2, accD: 'QR NSS SALES', tempD: 'QR NSS COLLECTION' };
-PV_DEF.WAVPAY = { label: 'WavPay', series: 'OR', payee: 'WAVPAY SYSTEMS SDN BHD', proj: 'KTM', acc: '', contra: '', temp: '', pm: 'MAYBANK - PUTRA INDA', by: 'TRANSFER', bc: 0, float: 2, accD: 'WAVPAY SALES', tempD: 'WAVPAY COLLECTION' };
-['QRNSS', 'WAVPAY'].forEach(k => { if (!PV_ORDER.includes(k)) PV_ORDER.push(k); });
-if (!PV_GRPS.some(g => g[0] === 'QRWP')) PV_GRPS.splice(PV_GRPS.findIndex(g => g[0] === 'SET'), 0, ['QRWP', 'QR NSS · WavPay']);
 { const i = TABS.findIndex(t => t[0] === 'T'); TABS.splice(i < 0 ? TABS.length : i + 1, 0, ['W', 'QR NSS · WavPay', 'KTMB counter QR · WavPay app']); }
 
 const qwYmd = s => { const m = /^(\d{4})(\d{2})(\d{2})/.exec(s); return m ? { y: +m[1], m: +m[2], d: +m[3] } : null; };
@@ -6246,61 +6242,6 @@ function qwDays() {
 }
 const qwSt = (net, bank) => bank == null ? (net ? 'PENDING' : '') : net == null ? 'NO STATEMENT' : bank === net ? 'MATCHED' : 'CHECK';
 
-/* ---------- Import Cashbook: one OR per bank credit ---------- */
-function qwReceipts() {
-  const D = qwDays(), out = [];
-  Object.values(QW.bank).sort((a, b) => dKey(a.date) - dKey(b.date) || (a.ref < b.ref ? -1 : 1)).forEach(b => {
-    const grp = b.kind === 'QR' ? 'QRNSS' : 'WAVPAY', P = pvP(grp), nm = b.kind === 'QR' ? 'QR NSS' : 'WAVPAY', warn = [];
-    const day = (b.kind === 'QR' ? D.qr : D.wp).find(x => dKey(x.date) === dKey(b.sales)), net = day ? (b.kind === 'QR' ? day.s && day.s.netC : day.o && day.o.net) : null;
-    if (net == null) warn.push(`${b.kind === 'QR' ? 'RevPay PDF' : 'WavPay transactions'} of ${dmyStr(b.sales)} not loaded — amount taken from the bank`);
-    else if (net !== day.bank) warn.push(`Bank ${fmtC(day.bank)} vs ${nm} net ${fmtC(net)} for ${dmyStr(b.sales)}`);
-    if (!P.temp) warn.push('Set the temporary control account of ' + P.label + ' in Cash Book codes');
-    out.push({ key: `qwor|${b.kind}|${b.ref}|${b.amtC}`, grp, series: P.series, payee: P.payee, docType: 'OR', desc: `COLLECTION ${nm} [${dmyStr(b.sales)}]`, from: b.sales, to: b.sales, P,
-      lines: [pvL(P.temp, `${nm} [${dmyStr(b.sales)}] - ${b.ref}`, b.amtC, P.tempD, 'net')], srcBank: b.amtC, srcLbl: 'Maybank statement', file: b.ref, warn, payDate: b.date });
-  });
-  return out;
-}
-// the receipts get the same editing and numbering as the PVs, after the PVs of the same series and month
-if (typeof pvList === 'function') { const _pl = pvList; pvList = function () { const out = _pl(), extra = Object.keys(QW.bank).length ? qwReceipts() : []; return extra.length ? qwMergePv(out, extra) : out; }; }
-function qwMergePv(out, extra) {
-  extra.forEach(v => {
-    const e = PV.ed[v.key] || {}, ds = (pvCfg().docset || {})[v.series] || {};
-    v.date = (e.date && anyDate(e.date)) || (ds.date && anyDate(ds.date)) || v.payDate;
-    v.lines = v.lines.map((l, i) => { const o = (e.lines || {})[i]; return { ...(o ? { ...l, ...o, edited: true } : l), oi: i }; });
-    v.removed = v.lines.filter(l => (e.del || {})[l.oi]); v.lines = v.lines.filter(l => !(e.del || {})[l.oi]);
-    (e.extra || []).forEach((x, j) => v.lines.push({ ...x, manual: true, xi: j }));
-    if (e.payee != null) v.payee = e.payee; if (e.desc != null) v.desc = e.desc; v.pm = e.pm != null ? e.pm : v.P.pm;
-    v.off = !!e.off; v.bc = 0; v.total = v.lines.reduce((a, l) => a + (l.amtC || 0), 0); v.manC = v.lines.filter(l => l.manual).reduce((a, l) => a + (l.amtC || 0), 0); v.ok = v.total - v.manC === v.srcBank;
-  });
-  // DocNo: series + running number + /YYMM, continuing after the PVs of the same series and month
-  const cnt = {}; out.forEach(v => { const m = /^(.*?)(\d+)\/(\d{4})$/.exec(v.doc || ''); if (m) { const k = m[1] + '|' + m[3]; cnt[k] = Math.max(cnt[k] || 0, +m[2]); } });
-  extra.sort((a, b) => dKey(a.date) - dKey(b.date) || (a.grp < b.grp ? -1 : 1)).forEach(v => {
-    const e = PV.ed[v.key] || {}, ds = (pvCfg().docset || {})[v.series] || {}, code = ds.code || v.series, yymm = ds.yymm || pvYYMM(v.date), k = code + '|' + yymm;
-    if (v.off) { v.doc = ''; return; } if (e.no) { v.doc = e.no; return; }
-    const nx = ds.start != null ? ds.start : pvCfg().next[v.series + '|' + yymm]; if (nx == null && cnt[k] == null) { v.doc = ''; return; }
-    cnt[k] = cnt[k] == null ? +nx : cnt[k] + 1; v.doc = `${code}${pad(cnt[k])}/${yymm}`;
-  });
-  return out.concat(extra);
-}
-
-/* ---------- Import JV: collection per sales month ---------- */
-function qwJvs(C) {
-  const D = qwDays(), out = [], mon = {};
-  D.qr.filter(x => x.s).forEach(x => { const m = pvMk(x.date), o = mon['Q' + m] = mon['Q' + m] || { t: 'CQR', grp: 'QRNSS', m, days: [], sales: 0, mdr: 0, net: 0 }; o.days.push(x.date); o.sales += x.s.salesC - x.s.refundC; o.mdr += x.s.mdrC - x.s.backC + x.s.sstC; o.net += x.s.netC; });
-  // WavPay rounds the fee on the day total (13/11: rows net 563.10, bank 563.09): once the bank is in, fee = gross − bank so the temp account clears to the sen
-  D.wp.filter(x => x.o).forEach(x => { const m = pvMk(x.date), o = mon['W' + m] = mon['W' + m] || { t: 'CWP', grp: 'WAVPAY', m, days: [], sales: 0, mdr: 0, net: 0 }, net = x.bank != null ? x.bank : x.o.net; o.days.push(x.date); o.sales += x.o.g; o.mdr += x.o.g - net; o.net += net; });
-  Object.values(mon).sort((a, b) => a.m - b.m || (a.t < b.t ? -1 : 1)).forEach(o => {
-    const P = pvP(o.grp), nm = o.t === 'CQR' ? 'QR NSS' : 'WAVPAY', ds = o.days.sort((a, b) => dKey(a) - dKey(b)), r = rangeText(ds[0], ds[ds.length - 1]), desc = `SALES [${r}] - COLLECTION ${nm}`;
-    const L = [{ acc: P.acc, accD: P.accD, desc: `SALES [${r}] - ${nm}`, amtC: -o.sales, proj: P.proj, k: 'sales', hw: o.grp }];
-    if (o.mdr) L.push({ acc: C.mcAcc, accD: C.mcAccD, desc: `${o.t === 'CQR' ? 'MDR' : 'FEE'} [${r}] - ${nm}`, amtC: o.mdr, proj: P.proj, k: 'mc', hw: o.grp });
-    L.push({ acc: P.temp, accD: P.tempD, desc, amtC: o.net, proj: P.proj, k: 'net', hw: o.grp });
-    const warn = ['No posted ' + nm + ' journal seen yet — same rule as the Prolintas / Mersing collection (JV-015, JV-021); check one before importing'];
-    if (!P.acc || !P.temp) warn.push(`Set the sales and temporary control accounts of ${P.label} in Cash Book codes`);
-    out.push({ key: `jvcol|${o.t}|${o.m}`, t: o.t, grp: o.grp, P, date: jvEom(o.m), r, desc, lines: L, why: `${ds.length} sales day(s) — ${nm === 'QR NSS' ? 'RevPay statements' : 'WavPay transactions'}`, file: '', warn, col: true, colHws: [], colMc: {}, colAuto: [], mcMissing: false, net: o.net });
-  });
-  return out;
-}
-
 /* ---------- downloads ---------- */
 async function qwZipOut(name, files) {
   if (files.length === 1) { saveBlobRaw(files[0][0].split('/').pop(), files[0][1]); return; }
@@ -6396,28 +6337,41 @@ function qwReport(nm, notes, diffs) {
 }
 
 /* ---------- screen ---------- */
-EXT.render.W = function renderW() {
-  const D = qwDays(), m = c => c == null ? '' : fmtC(c), sc = s => s === 'MATCHED' ? 'ok' : s === 'PENDING' ? 'muted' : s ? 'neg' : '';
+// one table per channel, shared by Settlement (sales · TCT) and Collection (money in)
+function qwTbl(k, D) {
+  const m = c => c == null ? '' : fmtC(c), sc = s => s === 'MATCHED' ? 'ok' : s === 'PENDING' ? 'muted' : s ? 'neg' : '';
   const dif = (a, b) => a == null || b == null ? '' : `<span class="${a === b ? 'ok' : 'neg'}">${a === b ? '✓' : fmtC(a - b)}</span>`;
-  const qPend = D.qr.filter(x => x.s && x.bank == null).reduce((a, x) => a + x.s.netC, 0), wPend = D.wp.filter(x => x.o && x.bank == null).reduce((a, x) => a + x.o.net, 0);
-  const qChk = D.qr.filter(x => x.s && x.bank != null && x.bank !== x.s.netC).length + D.qr.filter(x => x.s && x.tct != null && x.tct !== x.s.salesC).length;
-  let h = `<section class="card"><h3>QR NSS · WavPay</h3><p class="hint">Drop: RevPay daily PDFs (<code>ST01MER…pdf</code>) · WavPay CSV export · Maybank CSV statement (collection account) · <b>KTMB TCT to NSS 2026.xlsx</b> · and, to update them, <b>QR NSS KTMB MASTER SUMMARY 2026.xlsx</b> / <b>WAVEPAY SUMMARY.xlsx</b>.</p>
-  <div class="stats">${stat('QR days', D.qr.filter(x => x.s).length)}${stat('QR net', m(D.qr.reduce((a, x) => a + (x.s ? x.s.netC : 0), 0)), 'hl')}${stat('QR pending bank', m(qPend))}${stat('WavPay days', D.wp.filter(x => x.o).length)}${stat('WavPay net', m(D.wp.reduce((a, x) => a + (x.o ? x.o.net : 0), 0)), 'hl')}${stat('WavPay pending bank', m(wPend))}${stat('QR to check', qChk, qChk ? 'bad' : '')}</div>
-  <div class="actions"><label class="muted">From <input class="in" data-act="qwfrom" value="${esc(QW.from)}" placeholder="dd/mm/yyyy" size="11"></label>
-  <button class="btn pri" data-act="qwpdf" title="yymm QR NSS KTMB - dd.mm.yyyy.pdf, one folder per month">⬇ QR PDFs (your file names)</button>
-  <button class="btn pri" data-act="qwwp" title="SETTLEMENT REPORT WAVEPAY yymmdd.xlsx, one per day">⬇ WavPay daily reports</button>
-  <button class="btn" data-act="qwmq" ${QW.mQr ? '' : 'disabled title="Drop QR NSS KTMB MASTER SUMMARY 2026.xlsx"'}>⬇ Update QR NSS MASTER SUMMARY</button>
-  <button class="btn" data-act="qwmw" ${QW.mWp ? '' : 'disabled title="Drop WAVEPAY SUMMARY.xlsx"'}>⬇ Update WAVEPAY SUMMARY</button></div>
-  <p class="hint">Updating a summary adds only what is not there yet (new transactions, bank credits, days, TCT) and keeps every formula and your own entries. Import Cashbook (OR) and Import JV (collection) → <b>QR NSS · WavPay</b> in their lists.</p></section>`;
-  if (QW.last) h += `<section class="card"><h3>${esc(QW.last.nm)} — last update</h3><p>${QW.last.notes.map(esc).join(' · ')}</p>${QW.last.diffs.length ? `<table class="t dense"><tr><th>Sheet</th><th>Cell</th><th class="r">In the file (kept)</th><th class="r">From the sources</th></tr>${QW.last.diffs.slice(0, 60).map(d => `<tr><td>${esc(d.sheet || '')}</td><td>${d.col}${d.r}</td><td class="r">${esc(String(d.was))}</td><td class="r neg">${esc(String(d.now))}</td></tr>`).join('')}</table>` : '<p class="ok">No cell had another value.</p>'}</section>`;
-  if (!D.qr.length && !D.wp.length) { panel().innerHTML = h + empty('Nothing loaded yet', 'Drop the RevPay PDFs, the WavPay CSV export and the Maybank statement — the days are matched to the bank and to the KTMB TCT file by themselves.'); return; }
-  if (D.qr.length) h += `<section class="card"><h3>QR NSS (RevPay DuitNow QR) — per sales day</h3><div class="scroll"><table class="t dense"><tr><th>Date</th><th class="r">Txn</th><th class="r">Sales</th><th class="r">Refund</th><th class="r">MDR</th><th class="r">MDR back</th><th class="r">Net</th><th>Bank ref</th><th>Bank date</th><th class="r">Bank</th><th>Status</th><th class="r">TCT ETS</th><th class="r">TCT Komuter</th><th class="r">Sales − TCT</th></tr>
+  if (k === 'QR') return !D.qr.length ? '' : `<section class="card"><h3>QR NSS (RevPay DuitNow QR) — per sales day</h3><div class="scroll"><table class="t dense"><tr><th>Date</th><th class="r">Txn</th><th class="r">Sales</th><th class="r">Refund</th><th class="r">MDR</th><th class="r">MDR back</th><th class="r">Net</th><th>Bank ref</th><th>Bank date</th><th class="r">Bank</th><th>Status</th><th class="r">TCT ETS</th><th class="r">TCT Komuter</th><th class="r">Sales − TCT</th></tr>
     ${D.qr.map(x => { const s = x.s, st = qwSt(s && s.netC, x.bank); return `<tr><td>${dmyStr(x.date)}</td><td class="r">${s ? s.n : ''}</td><td class="r">${s ? m(s.salesC) : ''}</td><td class="r">${s && s.refundC ? m(s.refundC) : ''}</td><td class="r">${s ? m(s.mdrC) : ''}</td><td class="r">${s && s.backC ? m(s.backC) : ''}</td><td class="r"><b>${s ? m(s.netC) : ''}</b></td><td class="muted">${esc(x.ref)}</td><td>${x.bdate ? dmyStr(x.bdate) : ''}</td><td class="r">${m(x.bank)}</td><td class="${sc(st)}">${st}${st === 'CHECK' ? ' ' + fmtC(x.bank - s.netC) : ''}</td><td class="r">${m(x.tE)}</td><td class="r">${m(x.tK)}</td><td class="r">${s ? dif(s.salesC, x.tct) : ''}</td></tr>`; }).join('')}</table></div>
     ${D.qr.filter(x => x.x && x.x.warn.length).map(x => `<span class="pill warnp">${dmyStr(x.date)}: ${esc(x.x.warn.join(' · '))}</span>`).join(' ')}</section>`;
-  if (D.wp.length) h += `<section class="card"><h3>WavPay — per report day (bank credit settles the day before its ref date)</h3><div class="scroll"><table class="t dense"><tr><th>Report day</th><th class="r">Txn</th><th class="r">Gross</th><th class="r">Fee</th><th class="r">Net</th><th>Bank date</th><th class="r">Bank</th><th>Status</th><th class="r">TCT ETS</th><th class="r">TCT Komuter</th><th class="r">KTM sales (MYT day) − TCT</th><th class="r">Non-KTM / test</th></tr>
+  return !D.wp.length ? '' : `<section class="card"><h3>WavPay — per report day (bank credit settles the day before its ref date)</h3><div class="scroll"><table class="t dense"><tr><th>Report day</th><th class="r">Txn</th><th class="r">Gross</th><th class="r">Fee</th><th class="r">Net</th><th>Bank date</th><th class="r">Bank</th><th>Status</th><th class="r">TCT ETS</th><th class="r">TCT Komuter</th><th class="r">KTM sales (MYT day) − TCT</th><th class="r">Non-KTM / test</th></tr>
     ${D.wp.map(x => { const o = x.o, st = qwSt(o && o.net, x.bank); return `<tr><td>${dmyStr(x.date)}</td><td class="r">${o ? o.n : ''}</td><td class="r">${o ? m(o.g) : ''}</td><td class="r">${o && o.f ? m(o.f) : ''}</td><td class="r"><b>${o ? m(o.net) : ''}</b></td><td>${x.bdate ? dmyStr(x.bdate) : ''}</td><td class="r">${m(x.bank)}</td><td class="${sc(st)}">${st}${st === 'CHECK' ? ' ' + fmtC(x.bank - o.net) : ''}</td><td class="r">${m(x.tE)}</td><td class="r">${m(x.tK)}</td><td class="r">${dif(x.myt || null, x.tct)}</td><td class="r">${o && o.g - o.ktm ? m(o.g - o.ktm) : ''}</td></tr>`; }).join('')}</table></div>
-    <p class="hint">WavPay days follow the export clock (your daily reports). KTMB TCT counts by Malaysian time, so it is compared with the KTM transactions of the same Malaysian day (the GHPKTM time stamp).</p></section>`;
-  panel().innerHTML = h;
+    <p class="hint">WavPay days = refNo date (your daily files). KTMB TCT counts by Malaysian time, so it is compared with the KTM transactions of the same Malaysian day (the GHPKTM time stamp).</p></section>`;
+}
+// Settlement: the files you keep in DETAILED BY MONTH / WAVPAY yymm, and the checks per day
+EXT.render.W = function renderW() {
+  const D = qwDays();
+  const h = `<section class="card"><h3>QR NSS · WavPay — files</h3><p class="hint">Drop: RevPay daily PDFs (<code>ST01MER…pdf</code>) · WavPay CSV export · Maybank CSV statement (collection account) · <b>KTMB TCT to NSS 2026.xlsx</b>. Updating your master Excel → <b>Collection</b>.</p>
+  <div class="actions"><label class="muted">From <input class="in" data-act="qwfrom" value="${esc(QW.from)}" placeholder="dd/mm/yyyy" size="11"></label>
+  <button class="btn pri" data-act="qwpdf" title="yymm QR NSS KTMB - dd.mm.yyyy.pdf, one folder per month">⬇ QR PDFs (your file names)</button>
+  <button class="btn pri" data-act="qwwp" title="SETTLEMENT REPORT WAVEPAY yymmdd.xlsx, one per day">⬇ WavPay daily files</button></div></section>`;
+  if (!D.qr.length && !D.wp.length) { panel().innerHTML = h + empty('Nothing loaded yet', 'Drop the RevPay PDFs, the WavPay CSV export and the Maybank statement — the days are matched to the bank and to the KTMB TCT file by themselves.'); return; }
+  panel().innerHTML = h + qwTbl('QR', D) + qwTbl('WP', D);
+};
+// Collection: your master Excel (QR NSS KTMB MASTER SUMMARY / WAVEPAY SUMMARY) updated from the sources, + what is still not in the bank
+{ const i = TABS.findIndex(t => t[0] === 'W'); TABS.splice(i + 1, 0, ['O', 'Collection', 'QR NSS · WavPay master Excel']); }
+EXT.render.O = function renderO() {
+  const k = QW.co === 'WP' ? 'WP' : 'QR', D = qwDays(), qr = k === 'QR', M = qr ? QW.mQr : QW.mWp, nm = qr ? 'QR NSS KTMB MASTER SUMMARY 2026.xlsx' : 'WAVEPAY SUMMARY.xlsx';
+  const days = qr ? D.qr.filter(x => x.s).map(x => ({ date: x.date, net: x.s.netC, bank: x.bank })) : D.wp.filter(x => x.o).map(x => ({ date: x.date, net: x.o.net, bank: x.bank }));
+  const mon = {}; days.forEach(x => { const o = mon[pvMk(x.date)] = mon[pvMk(x.date)] || { m: x.date, n: 0, net: 0, bank: 0, out: 0 }; o.n++; o.net += x.net; o.bank += x.bank || 0; if (x.bank == null) o.out += x.net; });
+  const out = days.filter(x => x.bank == null && x.net);
+  let h = `<section class="card"><h3>${qr ? 'QR NSS' : 'WavPay'} — update ${esc(nm)}</h3>
+  <p class="hint">1. Drop <b>${esc(nm)}</b> with the new ${qr ? 'RevPay PDFs' : 'WavPay CSV export'}, the Maybank statement and KTMB TCT to NSS 2026.xlsx. 2. Click Update — the same workbook comes back with only what is not in it yet (${qr ? 'TXN DATA · BANK DATA · month sheet TXN, SALES, REFUND, MDR, MDR BACK, SST, TCT ETS, TCT KOMUTER' : 'TXN_DATA · BANK_CREDITS · COMPARISON DAILY TCT'}). Every formula and everything you typed stays.</p>
+  <div class="actions"><span class="pill ${M ? 'okp' : 'warnp'}">${M ? '✓ ' + esc(M.name) : 'Master not dropped yet'}</span><button class="btn pri" data-act="${qr ? 'qwmq' : 'qwmw'}" ${M ? '' : 'disabled'}>⬇ Update ${esc(nm)}</button></div></section>`;
+  if (QW.last && QW.last.nm === (qr ? 'QR NSS KTMB MASTER SUMMARY' : 'WAVEPAY SUMMARY')) h += `<section class="card"><h3>Last update</h3><p>${QW.last.notes.map(esc).join(' · ')}</p>${QW.last.diffs.length ? `<p class="neg">These cells already had another value — kept as you typed them:</p><table class="t dense"><tr><th>Sheet</th><th>Cell</th><th class="r">In the file (kept)</th><th class="r">From the sources</th></tr>${QW.last.diffs.slice(0, 60).map(d => `<tr><td>${esc(d.sheet || '')}</td><td>${d.col}${d.r}</td><td class="r">${esc(String(d.was))}</td><td class="r neg">${esc(String(d.now))}</td></tr>`).join('')}</table>` : '<p class="ok">Every existing cell agrees with the sources.</p>'}</section>`;
+  if (days.length) h += `<section class="card"><h3>Collection per month</h3><table class="t dense"><tr><th>Month</th><th class="r">Days</th><th class="r">Net (should come in)</th><th class="r">Bank received</th><th class="r">Not in bank yet</th></tr>${Object.values(mon).map(o => `<tr><td>${qwMon[o.m.m - 1]} ${o.m.y}</td><td class="r">${o.n}</td><td class="r">${fmtC(o.net)}</td><td class="r">${fmtC(o.bank)}</td><td class="r ${o.out ? 'neg' : ''}">${fmtC(o.out)}</td></tr>`).join('')}</table>
+    ${out.length ? `<p class="hint">Not in the bank yet: ${out.map(x => `${dmyStr(x.date)} ${fmtC(x.net)}`).join(' · ')} — load the next Maybank statement.</p>` : ''}</section>`;
+  panel().innerHTML = h + qwTbl(k, D);
 };
 if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
   document.addEventListener('click', async e => {
@@ -7821,7 +7775,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v85';
+const SE_VER = 'v86';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -7935,12 +7889,13 @@ document.addEventListener('change', async e => {
       { k: 'V', pv: 'ALL', name: 'All payment vouchers', sub: 'AutoCount Import CashBook · every project' },
       { k: 'V', pv: 'KT', name: 'Kuala Terengganu', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'MS', name: 'Melaka Sentral', sub: 'PV · MSM2TPV', s: 1 },
       { k: 'V', pv: 'PRO', name: 'Prolintas (SILK · LKSA)', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'KLIA', name: 'KLIA TQMS', sub: 'PV · M3TPV', s: 1 },
-      { k: 'V', pv: 'FERRY', name: 'Ferry', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'TBS', name: 'TBS', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'KTM', name: 'KTM', sub: 'PV · MPV · RCgen', s: 1 }, { k: 'V', pv: 'QRWP', name: 'QR NSS · WavPay', sub: 'OR · one per bank credit', s: 1 }] : []],
+      { k: 'V', pv: 'FERRY', name: 'Ferry', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'TBS', name: 'TBS', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'KTM', name: 'KTM', sub: 'PV · MPV · RCgen', s: 1 }] : []],
     ['jv', 'Import JV', has('J') ? [
       { k: 'J', jv: 'ALL', name: 'All journal entries', sub: 'AutoCount Journal Entry · month-end · collection' },
       { k: 'J', jv: 'KT', name: 'Kuala Terengganu', sub: 'JV · month-end', s: 1 }, { k: 'J', jv: 'MS', name: 'Melaka Sentral', sub: 'JV · month-end', s: 1 },
       { k: 'J', jv: 'PRO', name: 'Prolintas (SILK · LKSA)', sub: 'JV · month-end · collection', s: 1 }, { k: 'J', jv: 'FERRY', name: 'Ferry', sub: 'JV · month-end · collection · no-pay days', s: 1 },
-      { k: 'J', jv: 'KLIA', name: 'KLIA TQMS', sub: 'JV · month-end', s: 1 }, { k: 'J', jv: 'QRWP', name: 'QR NSS · WavPay', sub: 'JV · collection (sales · MDR · net)', s: 1 }] : []],
+      { k: 'J', jv: 'KLIA', name: 'KLIA TQMS', sub: 'JV · month-end', s: 1 }] : []],
+    ['col', 'Collection', has('O') ? [{ k: 'O', co: 'QR', name: 'QR NSS', sub: 'RevPay → bank · received · outstanding' }, { k: 'O', co: 'WP', name: 'WavPay', sub: 'WavPay → bank · received · outstanding' }] : []],
     ['mail', 'Email', [
       ...(has('E') ? [{ k: 'E', et: 'KT', name: 'Kuala Terengganu', sub: 'Daily settlement to operators' }, { k: 'E', et: 'MS', name: 'Melaka Sentral', sub: 'Daily settlement to operators' }] : []),
       { k: 'Q', mail: 'OPPAY', name: 'Operator Payment KT', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'OPPAYMS', name: 'Operator Payment MS', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'PRO', name: 'Prolintas', sub: 'LKSA · SILK settlement' },
@@ -7952,12 +7907,12 @@ document.addEventListener('change', async e => {
       ...(has('V') ? [{ k: 'V', pv: 'SET', name: 'Cash Book codes', sub: 'Accounts · payees · posting rules' }] : []),
       ...(has('J') ? [{ k: 'J', jv: 'SET', name: 'Journal settings', sub: 'JV numbering · merchant charges · posting rules' }] : [])]]
   ];
-  const isOn = it => S.tab === it.k && (it.term == null || S.termTab === it.term) && (it.pv == null || pvSel() === it.pv || (it.pv === 'ALL' && !items().find(x => x[0] === 'cb')[2].some(x => x.pv === pvSel() && x.pv !== 'ALL') && pvSel() !== 'SET')) && (it.jv == null || jvSel() === it.jv) && (it.et == null || S.eTerm === it.et) && (it.mail == null || S.qMail === it.mail);
+  const isOn = it => S.tab === it.k && (it.term == null || S.termTab === it.term) && (it.pv == null || pvSel() === it.pv || (it.pv === 'ALL' && !items().find(x => x[0] === 'cb')[2].some(x => x.pv === pvSel() && x.pv !== 'ALL') && pvSel() !== 'SET')) && (it.jv == null || jvSel() === it.jv) && (it.et == null || S.eTerm === it.et) && (it.mail == null || S.qMail === it.mail) && (it.co == null || (typeof QW !== 'undefined' && QW.co === it.co));
   // a file belongs to the open project when its module matches (bus terminals: same terminal; its ledger files count too)
-  const mine = f => !f.ok || (S.tab === 'J' && f.module === 'V') || (f.module === S.tab && (S.tab !== 'A' || !f.term || f.term === S.termTab)) || (S.tab === 'A' && f.module === 'L' && f.term === S.termTab) || (S.tab === 'L' && f.module === 'L');
+  const mine = f => !f.ok || (S.tab === 'J' && f.module === 'V') || (S.tab === 'O' && f.module === 'W') || (f.module === S.tab && (S.tab !== 'A' || !f.term || f.term === S.termTab)) || (S.tab === 'A' && f.module === 'L' && f.term === S.termTab) || (S.tab === 'L' && f.module === 'L');
   const count = it => it.k === 'Q' ? (typeof mlPageCount === 'function' ? mlPageCount(it.mail) : 0) : it.k === 'V' ? 0 : (S.files || []).filter(f => f.ok && f.module === it.k && (it.k !== 'A' || !f.term || f.term === it.term)).length;
   let openG = null;   // null = follow the page you are on
-  const attrs = it => `data-act="tab" data-v="${it.k}"${it.term ? ` data-term="${esc(it.term)}"` : ''}${it.pv ? ` data-pv="${it.pv}"` : ''}${it.jv ? ` data-jv="${it.jv}"` : ''}${it.et ? ` data-et="${it.et}"` : ''}${it.mail ? ` data-mail="${esc(it.mail)}"` : ''}`;
+  const attrs = it => `data-act="tab" data-v="${it.k}"${it.term ? ` data-term="${esc(it.term)}"` : ''}${it.pv ? ` data-pv="${it.pv}"` : ''}${it.jv ? ` data-jv="${it.jv}"` : ''}${it.et ? ` data-et="${it.et}"` : ''}${it.mail ? ` data-mail="${esc(it.mail)}"` : ''}${it.co ? ` data-co="${it.co}"` : ''}`;
 
   renderTabs = function () {
     if (S.tab === 'A' && !terms().includes(S.termTab)) S.termTab = terms()[0];
@@ -7968,7 +7923,7 @@ document.addEventListener('change', async e => {
       return `<div class="grp${cl ? ' closed' : ''}${id === actG ? ' act' : ''}" data-ui="grp" data-g="${id}" role="button" tabindex="0"><span>${g}</span>${cl && n ? `<span class="tb">${n}</span>` : ''}<i class="chev">▾</i></div><div class="gbody${cl ? ' closed' : ''}">` + list.map(it => { const c = count(it);
       return `<button class="${isOn(it) ? 'on' : ''}${it.s ? ' sub' : ''}" ${attrs(it)} title="${esc(it.sub)}"><span class="tn">${esc(it.name)}</span>${it.soon ? '<span class="soon">soon</span>' : c ? `<span class="tb" title="${c} files loaded">${c}</span>` : ''}</button>`; }).join('') + '</div>'; }).join('');
     const curG = G.find(x => x[2].some(isOn)), cur = curG && curG[2].find(isOn), ph = $('#ptitle');
-    const pre = curG && /^(cb|jv|mail)$/.test(curG[0]) && !(curG[0] === 'cb' && cur.pv === 'ALL') && !(curG[0] === 'jv' && cur.jv === 'ALL') ? `<small class="crumb">${esc(curG[1])}</small>` : '';
+    const pre = curG && /^(cb|jv|mail|col)$/.test(curG[0]) && !(curG[0] === 'cb' && cur.pv === 'ALL') && !(curG[0] === 'jv' && cur.jv === 'ALL') ? `<small class="crumb">${esc(curG[1])}</small>` : '';
     if (ph) ph.innerHTML = cur ? `${pre}<h2>${esc(cur.name)}</h2><span>${esc(cur.sub)}</span>` : '';
     const d = $('#drop'); if (d) { d.classList.toggle('mini', (S.files || []).length > 0); d.classList.toggle('hidez', !!(cur && ((cur.k === 'Q' && cur.mail === 'SET') || (cur.k === 'V' && cur.pv === 'SET') || (cur.k === 'J' && cur.jv === 'SET') || cur.k === 'P' || cur.k === 'H'))); }
     if (ph) ph.style.display = cur && cur.k === 'H' ? 'none' : '';
@@ -7984,7 +7939,7 @@ document.addEventListener('change', async e => {
     const g = e.target.closest('#tabs [data-ui="grp"]');
     if (g) { const id = g.dataset.g, now = openG === null ? (items().find(x => x[2].some(isOn)) || [])[0] : openG; openG = now === id ? '' : id; renderTabs(); return; }
     const b = e.target.closest('#tabs button[data-act="tab"]');
-    if (b) { openG = null; if (b.dataset.term) S.termTab = b.dataset.term; if (b.dataset.pv && typeof PV !== 'undefined') PV.sel = b.dataset.pv; if (b.dataset.jv && typeof JV !== 'undefined') JV.sel = b.dataset.jv; if (b.dataset.et) S.eTerm = b.dataset.et; if (b.dataset.mail) S.qMail = b.dataset.mail; }
+    if (b) { openG = null; if (b.dataset.term) S.termTab = b.dataset.term; if (b.dataset.pv && typeof PV !== 'undefined') PV.sel = b.dataset.pv; if (b.dataset.jv && typeof JV !== 'undefined') JV.sel = b.dataset.jv; if (b.dataset.et) S.eTerm = b.dataset.et; if (b.dataset.mail) S.qMail = b.dataset.mail; if (b.dataset.co && typeof QW !== 'undefined') QW.co = b.dataset.co; }
     const c = e.target.closest('[data-ui="chipsall"]'); if (c) { S.chipsAll = !S.chipsAll; renderChips(); }
   }, true);
   document.addEventListener('keydown', e => { const g = e.target.closest && e.target.closest('#tabs [data-ui="grp"]'); if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); g.click(); } });
@@ -8175,6 +8130,7 @@ document.addEventListener('change', async e => {
     side: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>',
     up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
     file: '<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z"/><path d="M14 3.5v5h5"/>',
+    col: '<path d="M3 7h18v10H3z"/><circle cx="12" cy="12" r="2.5"/><path d="M6 10v4M18 10v4"/>',
     jv: '<path d="M5 4.5h11.5a2 2 0 0 1 2 2v13H7a2 2 0 0 1-2-2z"/><path d="M5 17.5a2 2 0 0 1 2-2h11.5"/><path d="M9 8h6M9 11.5h4"/>',
     upl: '<path d="M12 15.5V4.5M7.5 9L12 4.5 16.5 9"/><path d="M4.5 15.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/>',
     key: '<rect x="3.5" y="6.5" width="17" height="11" rx="2"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8"/>',
