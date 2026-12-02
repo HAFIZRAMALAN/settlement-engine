@@ -5680,7 +5680,7 @@ function msWrite(ws, mon, recs, ctx) {
   const colored = r => !!msArgb(ws.getCell(r, 1));
   let lastData = 1; for (let r = max; r > 1; r--) if (kinds[r]) { lastData = r; break; }
   const banners = []; for (let r = 2; r <= max; r++) if (kinds[r] === 2) { const t = msTxt(ws.getCell(r, 1).value); banners.push({ r, mon: msBanMon(t), ph: /^NAMA BULAN/i.test(t) }); }
-  const styles = r => { const o = []; for (let c = 1; c <= MS_N; c++) o.push(JSON.parse(JSON.stringify(ws.getCell(r, c).style || {}))); return o; };
+  const styles = r => { const o = []; for (let c = 1; c <= MS_N; c++) o.push(ws.getCell(r, c).style || {}); return o; };   // the cell's own style object: put() assigns, never mutates it
   const read = r => { const v = []; for (let c = 1; c <= 21; c++) v.push(ws.getCell(r, c).value); return v; };
   let bi = banners.findIndex(b => b.mon === mon); if (bi < 0) bi = banners.findIndex(b => b.ph);
   const nb = bi >= 0 ? banners[bi + 1] : banners.find(b => b.mon > mon);
@@ -5704,9 +5704,10 @@ function msWrite(ws, mon, recs, ctx) {
   const SC = {}, sty = argb => SC[argb] || (SC[argb] = ds.map(y => ({ ...y, fill: msFill(argb) })));   // one style set per colour, shared by its rows
   top.forEach((x, i) => out.push({ v: x.v, st: sty(fT ? fT[i] : x.fill || (x.old ? MS_OLD : MS_LATE)), fx: true, shared: 1 }));
   main.forEach((x, i) => out.push({ v: x.v, st: sty(fM ? fM[i] : rowFill), fx: true, shared: 1 }));
+  // styles are shared objects (assigned, never mutated): a deep copy per cell made 100 CSVs run out of memory
   const put = (r, o) => {
     const row = ws.getRow(r);
-    for (let c = 1; c <= MS_N; c++) { const cell = row.getCell(c); cell.value = null; cell.style = o.shared ? o.st[c - 1] : JSON.parse(JSON.stringify(o.st[c - 1] || {})); if (c <= 21 && o.v[c - 1] != null) cell.value = o.v[c - 1]; }
+    for (let c = 1; c <= MS_N; c++) { const cell = row.getCell(c); cell.value = null; cell.style = o.st[c - 1] || {}; if (c <= 21 && o.v[c - 1] != null) cell.value = o.v[c - 1]; }
     if (o.fx) { row.getCell(22).value = { formula: P.fV(r) }; row.getCell(23).value = { formula: P.fW(r) }; }
     row.height = o.h;
   };
@@ -5754,13 +5755,17 @@ function msProfile(wb, I, mer) {
   return P;
 }
 
+// the month file is big (SBST: 460,000 cells, 10-25 s to read on a slow laptop): the copy read when it was dropped is used once
+// for the next download instead of reading the file again (it is changed by the build, so a second download reads it afresh)
+const msWb = async buf => { const c = MS.pw; MS.pw = null; return c && c.buf === buf ? c.wb : loadXlsx(buf); };
 async function msBuild() {
-  const wb = await loadXlsx(MS.wb.buf), I = msInspect(wb, MS.wb.name), PL = msPlan(), mer = (MS.csv[0] || {}).mer || '?';
+  const wb = await msWb(MS.wb.buf), I = msInspect(wb, MS.wb.name), PL = msPlan(), mer = (MS.csv[0] || {}).mer || '?';
   const prof = msProfile(wb, I, mer), used = new Set(), res = [];
   Object.values(I.banners).flat().forEach(b => b.argb && used.add(b.argb));
   // shared formulas → plain per-row formulas, so rows can move freely
   for (const sn of MS_SHEETS) { const ws = wb.getWorksheet(sn); if (!ws) continue; for (let r = 2, L = msLast(ws); r <= L; r++) { const row = ws.getRow(r); [[22, prof.fV], [23, prof.fW]].forEach(([c, F]) => { const v = row.getCell(c).value; if (v && typeof v === 'object' && (v.sharedFormula || v.shareType)) row.getCell(c).value = { formula: F(r) }; }); } }
   for (const w of PL.weeks) {
+    await tick();   // let the page breathe between weeks (slow laptops)
     const ex = Object.values(I.banners).flat().find(b => b.mon === w.mon);
     const color = ex && ex.argb || MS_PAL.find(c => !used.has(c)) || MS_PAL[w.mon / 864e5 % MS_PAL.length | 0]; used.add(color);
     const ctx = { prof, color, month: PL.month, monthly: PL.monthly, pal: I.pal }, o = { label: w.label };
@@ -5850,12 +5855,12 @@ async function msFull() {
   if (name === n0 && !new RegExp(`(^|[^A-Z0-9])${P.name}(?=[^A-Z0-9]|$)`, 'i').test(name)) name += ' ' + P.name;
   if (PL.month && I0.month !== PL.month) name = MS_MRE.test(name) ? name.replace(MS_MRE, (x, p) => p + MS_MON[PL.month % 100 - 1]) : name + ' ' + MS_MON[PL.month % 100 - 1];
   try {
-    MS.wb = { name: name + '.xlsx', buf }; MS.info = msInspect(await loadXlsx(buf), MS.wb.name);
+    const w1 = await loadXlsx(buf); MS.wb = { name: name + '.xlsx', buf }; MS.info = msInspect(w1, MS.wb.name); MS.pw = { buf, wb: w1 };
     const { blob, res } = await msBuild(); return { name: name + '.xlsx', blob, res };
   } finally { [MS.wb, MS.info] = keep; }
 }
 async function msTemplate() {
-  const wb = await loadXlsx(MS.wb.buf), I = MS.info, mer = (MS.csv[0] || {}).mer || Object.keys(MS.prof)[0] || '?';
+  const wb = await msWb(MS.wb.buf), I = MS.info, mer = (MS.csv[0] || {}).mer || Object.keys(MS.prof)[0] || '?';
   msProfile(wb, I, mer);
   for (const sn of MS_SHEETS) { const ws = wb.getWorksheet(sn); if (!ws) continue; for (let r = msLast(ws); r >= 2; r--) { const row = ws.getRow(r); for (let c = 1; c <= Math.max(MS_N, ws.columnCount); c++) { const cell = row.getCell(c); cell.value = null; cell.style = {}; } row.height = undefined; } }
   await DB.set('msProf', MS.prof);
@@ -5880,7 +5885,7 @@ EXT.ingest.push(async (file, wb, names, chip) => {   // the date & amount Excel 
 EXT.ingest.push(async (file, wb, names, chip) => {
   if (!(names.includes('CardType') && names.includes('TID MID COHERENT') && names.includes('MIX'))) return null;
   const P = msByFile(file.name); if (P) MS.sel = P.id;
-  MS.wb = { name: file.name, buf: await file.arrayBuffer() }; MS.info = msInspect(wb, file.name);
+  MS.wb = { name: file.name, buf: await file.arrayBuffer() }; MS.info = msInspect(wb, file.name); MS.pw = { buf: MS.wb.buf, wb };
   MS.fmt = { name: file.name, buf: MS.wb.buf }; try { await DB.set('msFmt', MS.fmt); } catch (e) { }
   const I = MS.info, B = I.banners.credit || [];
   Object.assign(chip, { kind: 'Merchant statement tool', ok: true, module: 'M', note: `${(MS.projects.find(p => p.id === MS.sel) || {}).name || ''} · ${I.data} credit transactions${B.length ? ' · terakhir ' + B[B.length - 1].text : ''}${I.month ? ' · ' + MS_MON[I.month % 100 - 1] + ' ' + Math.floor(I.month / 100) : ''}` });
@@ -7389,7 +7394,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v82';
+const SE_VER = 'v83';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
