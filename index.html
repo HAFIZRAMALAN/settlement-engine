@@ -6194,6 +6194,7 @@ async function qwIngest(file) {
       const wb = await loadXlsx(buf), ws = wb.worksheets[0]; if (clean(ws.getCell('A1').value) !== 'merchantId') return null;
       let n = 0;
       for (let r = 2; r <= ws.rowCount; r++) { const raw = QW_WPH.map((h, j) => { const v = ws.getCell(r, j + 1).value; return v == null || v === '' ? 'null' : String(v); }); const t = qwWpTxn(raw); if (t && !QW.wp[t.refNo]) { QW.wp[t.refNo] = t; n++; } }
+      QW.co = 'WP';
       return Object.assign(chip, { ok: true, kind: 'WavPay daily file', note: `${n} new transactions` });
     }
     if (names.length === 1 && names[0] === 'Settlement') {
@@ -6205,6 +6206,7 @@ async function qwIngest(file) {
         const t = qwWpTxn(['260908002', ts, ref, clean(ws.getCell(r, 3).value), '', String(num(g) || 0), String(num(f) || 0), String((num(g) || 0) - (num(f) || 0)), 'null', 'NSS IT SOLUTION SDN BHD', 'null', 'null', clean(ws.getCell(r, 5).value), clean(ws.getCell(r, 6).value), 'null', '', 'null', 'null', 'null', 'null']);
         if (t && !QW.wp[t.refNo]) { QW.wp[t.refNo] = t; n++; }
       }
+      QW.co = 'WP';
       return Object.assign(chip, { ok: true, kind: 'WavPay settlement report', note: `${n} new transactions` });
     }
     return null;
@@ -6214,6 +6216,7 @@ async function qwIngest(file) {
     const g = parseCsv(new TextDecoder('utf-8').decode(buf)).g; let n = 0, k = 0;
     g.slice(1).forEach(r => { const t = qwWpTxn(r); if (!t) return; k++; if (!QW.wp[t.refNo]) n++; QW.wp[t.refNo] = t; });
     const ds = [...new Set(Object.values(QW.wp).map(t => dKey(t.rep)))].sort();
+    QW.co = 'WP';
     return Object.assign(chip, { ok: true, kind: 'WavPay CSV export', note: `${k} transactions (${n} new) · ${ds.length} days` });
   }
   if (/^Account Number,Account Type,Account Name/.test(head)) {
@@ -6244,7 +6247,7 @@ function qwDays() {
 }
 // the money of day d is due the next day: no statement covers that day (and it is not after the last one) → the bank file is missing
 const qwNoFile = d => { const n = dKey(pvNext(d)), mx = Math.max(0, ...QW.cov.map(c => dKey(c.to))); return !QW.cov.some(c => n >= dKey(c.from) && n <= dKey(c.to)) && n <= mx; };
-const qwSt = (net, bank, nf) => bank == null ? (net ? (nf ? 'BANK FILE NOT LOADED' : 'PENDING') : '') : net == null ? 'NO STATEMENT' : bank === net ? 'MATCHED' : 'CHECK';
+const qwSt = (net, bank, nf) => bank == null ? (net ? (nf ? 'NO BANK FILE' : 'PENDING') : '') : net == null ? 'NO STATEMENT' : bank === net ? 'MATCHED' : 'CHECK';
 
 /* ---------- downloads ---------- */
 async function qwZipOut(name, files) {
@@ -6253,7 +6256,9 @@ async function qwZipOut(name, files) {
 }
 // date range chosen on the Collection page (empty = everything loaded): used by every download there
 const qwIn = d => { const f = anyDate(QW.from), t = anyDate(QW.to), k = dKey(d); return (!f || k >= dKey(f)) && (!t || k <= dKey(t)); };
-const qwRng = () => QW.from || QW.to ? ` (${QW.from || '…'} – ${QW.to || '…'})` : '';
+// From / to are the browser's own date pickers (value yyyy-mm-dd, which anyDate reads)
+const qwIso = o => `${o.y}-${pad(o.m)}-${pad(o.d)}`, qwShow = v => v ? dmyStr(anyDate(v)) : '…';
+const qwRng = () => QW.from || QW.to ? ` (${qwShow(QW.from)} – ${qwShow(QW.to)})` : '';
 async function qwDlPdf(out) {
   const list = Object.values(QW.qr).filter(x => qwIn(x.date)).sort((a, b) => dKey(a.date) - dKey(b.date));
   if (!list.length) { toast('No RevPay PDF loaded' + qwRng(), 'bad'); return; }
@@ -6370,9 +6375,9 @@ async function qwDlAll(qr) {
 // quick ranges: new = the day after the last day in your master
 function qwPreset(v, qr) {
   const today = fromJsDate(new Date()), M = qr ? QW.mQr : QW.mWp;
-  if (v === 'new') { if (!M || !M.last) { toast('Drop the master Excel first', 'bad'); return; } QW.from = dmyStr(pvNext(M.last)); QW.to = ''; }
-  else if (v === 'mon') { QW.from = dmyStr({ y: today.y, m: today.m, d: 1 }); QW.to = ''; }
-  else if (v === 'prev') { const p = today.m === 1 ? { y: today.y - 1, m: 12 } : { y: today.y, m: today.m - 1 }; QW.from = dmyStr({ ...p, d: 1 }); QW.to = dmyStr(jvEom(p.y * 100 + p.m)); }
+  if (v === 'new') { if (!M || !M.last) { toast('Drop the master Excel first', 'bad'); return; } QW.from = qwIso(pvNext(M.last)); QW.to = ''; }
+  else if (v === 'mon') { QW.from = qwIso({ y: today.y, m: today.m, d: 1 }); QW.to = ''; }
+  else if (v === 'prev') { const p = today.m === 1 ? { y: today.y - 1, m: 12 } : { y: today.y, m: today.m - 1 }; QW.from = qwIso({ ...p, d: 1 }); QW.to = qwIso(jvEom(p.y * 100 + p.m)); }
   else { QW.from = ''; QW.to = ''; }
   renderAll();
 }
@@ -6404,7 +6409,7 @@ EXT.render.O = function renderO() {
   let h = `<section class="card"><h3>${qr ? 'QR NSS' : 'WavPay'} — update ${esc(nm)}</h3>
   <p class="hint">1. Drop <b>${esc(nm)}</b> with the new ${qr ? 'RevPay PDFs' : 'WavPay CSV export'}, the Maybank statement and KTMB TCT to NSS 2026.xlsx. 2. Click Update — the same workbook comes back with only what is not in it yet (${qr ? 'TXN DATA · BANK DATA · month sheet TXN, SALES, REFUND, MDR, MDR BACK, SST, TCT ETS, TCT KOMUTER' : 'TXN_DATA · BANK_CREDITS · COMPARISON DAILY TCT'}). Every formula and everything you typed stays.</p>
   <div class="actions"><span class="muted">Range</span>${[['new', 'New only' + (M && M.last ? ' (after ' + dmyStr(M.last) + ')' : '')], ['mon', 'This month'], ['prev', 'Last month'], ['all', 'All']].map(([v, l]) => `<button class="btn sm" data-act="qwpre" data-v="${v}" data-q="${qr ? 1 : 0}">${esc(l)}</button>`).join('')}
-  <label class="muted">From <input class="in" data-act="qwfrom" value="${esc(QW.from)}" placeholder="dd/mm/yyyy" size="11"></label><label class="muted">to <input class="in" data-act="qwto" value="${esc(QW.to)}" placeholder="dd/mm/yyyy" size="11"></label><small class="muted">${QW.from || QW.to ? '' : 'empty = all days loaded'}</small></div>
+  <label class="muted">From <input class="in" type="date" data-act="qwfrom" value="${esc(QW.from)}"></label><label class="muted">to <input class="in" type="date" data-act="qwto" value="${esc(QW.to)}"></label><small class="muted">${QW.from || QW.to ? '' : 'empty = all days loaded'}</small></div>
   <div class="actions"><button class="btn pri" data-act="qwall" data-q="${qr ? 1 : 0}" title="Updated master + ${qr ? 'renamed PDFs' : 'daily files'}, in folders KTM\${qr ? 'QR NSS' : 'WAVPAY'}\… — extract into Z:\">⬇ Everything (one zip, your Z: folders)</button>
   <button class="btn" data-act="${qr ? 'qwmq' : 'qwmw'}">⬇ ${esc(nm)} (updated)</button>
   <button class="btn" data-act="${qr ? 'qwpdf' : 'qwwp'}">⬇ ${qr ? 'PDFs: yymm QR NSS KTMB - dd.mm.yyyy.pdf' : 'Daily: SETTLEMENT REPORT WAVEPAY yymmdd.xlsx'}</button></div>
@@ -6424,7 +6429,7 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
     else if (a === 'qwmq') { if (!QW.mQr) toast('Drop QR NSS KTMB MASTER SUMMARY 2026.xlsx first', 'bad'); else await busy('Updating QR NSS MASTER SUMMARY…', qwMasterQr); }
     else if (a === 'qwmw') { if (!QW.mWp) toast('Drop WAVEPAY SUMMARY.xlsx first', 'bad'); else await busy('Updating WAVEPAY SUMMARY…', qwMasterWp); }
   });
-  document.addEventListener('change', e => { const a = e.target.dataset.act; if (a !== 'qwfrom' && a !== 'qwto') return; const v = e.target.value.trim(); if (v && !anyDate(v)) { toast('Date: dd/mm/yyyy', 'bad'); return; } QW[a === 'qwfrom' ? 'from' : 'to'] = v; });
+  document.addEventListener('change', e => { const a = e.target.dataset.act; if (a !== 'qwfrom' && a !== 'qwto') return; const v = e.target.value.trim(); if (v && !anyDate(v)) { toast('Date: dd/mm/yyyy', 'bad'); return; } QW[a === 'qwfrom' ? 'from' : 'to'] = v; renderAll(); });
 }
 
 
@@ -7820,7 +7825,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v88';
+const SE_VER = 'v89';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
