@@ -6519,7 +6519,7 @@ const XF = (() => {
   <div class="rvh"><b>Review &amp; Edit</b>${opts.inZip ? `<span class="muted">${esc(name)}</span>` : `<input class="in fn" id="xname" value="${esc(fname(name))}" title="File name to download">`}
     <span class="muted" id="xedc"></span><span class="sp"></span>
     <button class="btn" data-x="opt">Download options</button><button class="btn" data-x="log">Changes</button>
-    <button class="btn" data-x="print" title="Print this sheet (Ctrl+P)">Print</button><button class="btn" data-x="printall" title="Print every sheet that will be downloaded">Print all</button>
+    <button class="btn" data-x="print" title="Print this sheet (Ctrl+P)">Print</button><button class="btn" data-x="printall" title="Print every sheet that will be downloaded">Print all</button><button class="btn" data-x="pdf" title="Download a PDF of every sheet that will be downloaded">⬇ PDF</button><button class="btn" data-x="addsheet" title="Add a new empty sheet">+ Sheet</button>
     <button class="btn pri" data-x="save">${opts.inZip ? 'Save to ZIP' : 'Save &amp; download'}</button><button class="btn" data-x="orig" title="Download the original file without changes">Original</button><button class="btn" data-x="close">✕</button></div>
   <div class="xtb">
     <span class="gp"><button data-x="undo" title="Undo (Ctrl+Z)">↶</button><button data-x="redo" title="Redo (Ctrl+Y)">↷</button></span>
@@ -6562,6 +6562,63 @@ const XF = (() => {
     let th = '', tb = ''; for (let r = r1; r <= r2; r++) (r < r1 + head ? (th += row(r)) : (tb += row(r)));
     const total = wpx.reduce((a, b) => a + b, 0), land = (ws.pageSetup || {}).orientation === 'landscape' || ((ws.pageSetup || {}).orientation !== 'portrait' && total > 760);
     return { land, html: `<section style="--z:${Math.min(1, (land ? 1060 : 720) / Math.max(total, 1)).toFixed(3)}"><table style="width:${total}px"><colgroup>${wpx.map(w => `<col style="width:${w}px">`).join('')}</colgroup>${th ? `<thead>${th}</thead>` : ''}<tbody>${tb}</tbody></table></section>` };
+  }
+  /* ---------- PDF (a real .pdf file, no print dialog): Helvetica, cell borders/fills, bold, alignment, merged cells, A4, pages split by rows ---------- */
+  function pdfOf(list) {
+    const enc = t => String(t).replace(/[^\x20-\x7e\xa0-\xff]/g, '?').replace(/[\\()]/g, m => '\\' + m);
+    const pages = [], tw = (t, fs) => t.length * fs * 0.5;
+    list.forEach(ws => {
+      const r2 = lastR(ws), c2 = Math.max(lastC(ws), 1); if (!r2) return;
+      const mg = merges(ws), span = new Map(), hide = new Set();
+      mg.forEach(m => { span.set(KEY(m.top, m.left), m); for (let r = m.top; r <= m.bottom; r++) for (let c = m.left; c <= m.right; c++) if (r !== m.top || c !== m.left) hide.add(KEY(r, c)); });
+      const wpt = []; for (let c = 1; c <= c2; c++) { const col = ws.getColumn(c); wpt.push(col.hidden ? 0 : ((col.width || 9) * 5.6 + 4)); }
+      const total = wpt.reduce((a, b) => a + b, 0), land = total > 540, PW = land ? 842 : 595, PH = land ? 595 : 842, M0 = 28;
+      const k = Math.min(1, (PW - 2 * M0) / Math.max(total, 1)), fs = Math.max(5, 8 * k), rh = Math.max(8, 13 * k), xs = [M0]; wpt.forEach(w => xs.push(xs[xs.length - 1] + w * k));
+      let ops = [], y = PH - M0;
+      const flush = () => { pages.push({ PW, PH, ops: ops.join('\n') }); ops = []; y = PH - M0; };
+      for (let r = 1; r <= r2; r++) {
+        const rw = ws.findRow(r); if (rw && rw.hidden) continue;
+        const h = Math.max(rh, ((rw && rw.height) || 15) * 0.87 * k);
+        if (y - h < M0) flush();
+        for (let c = 1; c <= c2; c++) {
+          const key = KEY(r, c); if (hide.has(key) || !wpt[c - 1]) continue;
+          const sp = span.get(key), cr = sp ? Math.min(sp.right, c2) : c, x0 = xs[c - 1], x1 = xs[cr], cell = ws.findCell(r, c); if (!cell) continue;
+          let hh = h; if (sp) for (let rr = r + 1; rr <= sp.bottom; rr++) { const q = ws.findRow(rr); if (!(q && q.hidden)) hh += Math.max(rh, ((q && q.height) || 15) * 0.87 * k); }
+          const f = cell.fill, fc = f && f.type === 'pattern' && f.pattern === 'solid' ? color(f.fgColor) : null;
+          if (fc && fc.toUpperCase() !== 'FFFFFF') { const n = parseInt(fc, 16); ops.push(`${((n >> 16 & 255) / 255).toFixed(3)} ${((n >> 8 & 255) / 255).toFixed(3)} ${((n & 255) / 255).toFixed(3)} rg ${x0.toFixed(1)} ${(y - hh).toFixed(1)} ${(x1 - x0).toFixed(1)} ${hh.toFixed(1)} re f 0 g`); }
+          const b = cell.border || {}, ln = (ax, ay, bx, by) => ops.push(`${ax.toFixed(1)} ${ay.toFixed(1)} m ${bx.toFixed(1)} ${by.toFixed(1)} l S`);
+          if (b.top && b.top.style) ln(x0, y, x1, y); if (b.bottom && b.bottom.style) ln(x0, y - hh, x1, y - hh); if (b.left && b.left.style) ln(x0, y, x0, y - hh); if (b.right && b.right.style) ln(x1, y, x1, y - hh);
+          const sh = shownOf(ws, cell); let t = sh.t || ''; if (!t) continue;
+          const fnt = cell.font || {}, fsz = Math.max(5, Math.min(fnt.size || 11, 20) / 11 * fs), wmax = x1 - x0 - 3;
+          while (t.length > 1 && tw(t, fsz) > wmax) t = t.slice(0, -1);
+          const al = (cell.alignment || {}).horizontal, ha = al === 'center' || al === 'centerContinuous' ? 'c' : al === 'right' || (!al && sh.num) ? 'r' : 'l';
+          const tx = ha === 'r' ? x1 - 1.5 - tw(t, fsz) : ha === 'c' ? (x0 + x1 - tw(t, fsz)) / 2 : x0 + 1.5;
+          ops.push(`BT /${fnt.bold ? 'F2' : 'F1'} ${fsz.toFixed(1)} Tf ${tx.toFixed(1)} ${(y - h + (h - fsz) / 2 + 1.5).toFixed(1)} Td (${enc(t)}) Tj ET`);
+        }
+        y -= h;
+      }
+      if (ops.length) flush();
+    });
+    if (!pages.length) pages.push({ PW: 595, PH: 842, ops: '' });
+    const objs = [], add = o => { objs.push(o); return objs.length; };
+    const cat = add(''), pgs = add(''), f1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'), f2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+    const kids = pages.map(pg => { const body = '0.4 w 0 G\n' + pg.ops, cs = add(`<< /Length ${body.length} >>\nstream\n${body}\nendstream`); return add(`<< /Type /Page /Parent ${pgs} 0 R /MediaBox [0 0 ${pg.PW} ${pg.PH}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${cs} 0 R >>`); });
+    objs[cat - 1] = `<< /Type /Catalog /Pages ${pgs} 0 R >>`; objs[pgs - 1] = `<< /Type /Pages /Kids [${kids.map(i => i + ' 0 R').join(' ')}] /Count ${kids.length} >>`;
+    let out = '%PDF-1.4\n'; const offs = [];
+    objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xr = out.length; out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root ${cat} 0 R >>\nstartxref\n${xr}\n%%EOF`;
+    const u8 = new Uint8Array(out.length); for (let i = 0; i < out.length; i++) u8[i] = out.charCodeAt(i) & 255;
+    return new Blob([u8], { type: 'application/pdf' });
+  }
+  function pdfWb() {
+    const list = M.wb.worksheets.filter((w, i) => !M.skip.has(i)), nm = String(M.opts.inZip ? M.name : (M.el.querySelector('#xname') || {}).value || M.name).replace(/\.xlsx$/i, '') + '.pdf';
+    saveBlobRaw(nm, pdfOf(list)); toast(`PDF: ${nm} · ${list.length} sheet${list.length === 1 ? '' : 's'}`);
+  }
+  function addSheet() {
+    let i = M.wb.worksheets.length + 1; while (M.wb.worksheets.some(w => w.name === 'Sheet' + i)) i++;
+    const n = prompt('New sheet name', 'Sheet' + i); if (!n) return;
+    if (M.wb.worksheets.some(w => w.name.toLowerCase() === n.toLowerCase())) { toast('A sheet with that name already exists', 'bad'); return; }
+    M.wb.addWorksheet(n.slice(0, 31)); M.ops.push({ si: M.wb.worksheets.length - 1, label: 'New sheet ' + n }); drawTabs(); switchSheet(M.wb.worksheets.length - 1);
   }
   function printWb(all) {
     const list = all ? M.wb.worksheets.filter((w, i) => !M.skip.has(i)) : [W()];
@@ -6997,10 +7054,16 @@ thead{display:table-header-group}tr{break-inside:avoid}
     if (/\.txt$/i.test(name)) return openText(name, await blob.text(), t => saveBlobRaw(name, new Blob([t], { type: 'text/plain' })));
     return saveBlobRaw(name, blob);
   }
-  window.REVIEW = { open: openAny };
+  async function newBook() {
+    const wb = new ExcelJS.Workbook(); wb.addWorksheet('Sheet1');
+    const blob = new Blob([await wb.xlsx.writeBuffer()], { type: XLSX_MIME });
+    openXlsx('New workbook.xlsx', blob, (b, n) => saveBlobRaw(n || 'New workbook.xlsx', b));
+  }
+  window.REVIEW = { open: openAny, newBook, pdfOf };
   EXT.save = (name, blob) => {
     RV.recent.unshift({ name, blob, at: new Date() }); RV.recent.length = Math.min(RV.recent.length, 20); pill();
     if (!RV.on || !/\.(xlsx|zip|txt)$/i.test(name)) return false;
+    if (blob.size > 4e6) { toast(`${name}: ${(blob.size / 1e6).toFixed(1)} MB — downloaded straight (too big to preview)`, 'warn'); return false; }
     openAny(name, blob).catch(e => { console.error(e); toast('Preview failed — file downloaded directly', 'warn'); saveBlobRaw(name, blob); });
     return true;
   };
@@ -7110,6 +7173,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
       if (a === 'close') { if ((M.log.size || M.ops.length) && !confirm(`There are ${M.log.size + M.ops.length} unsaved changes. Close without saving?`)) return; close(); }
       else if (a === 'print') printWb(false);
       else if (a === 'printall') printWb(true);
+      else if (a === 'pdf') pdfWb(); else if (a === 'addsheet') addSheet();
       else if (a === 'orig') { const m = M; close(); m.onSave(m.blob, m.opts.inZip ? m.name : fname(m.name)); }
       else if (a === 'save') save();
       else if (a === 'tab') switchSheet(+b.dataset.i);
@@ -7141,11 +7205,13 @@ thead{display:table-header-group}tr{break-inside:avoid}
     else if (a === 'zsave') { const m = M, out = await m.zip.generateAsync({ type: 'blob' }); close(); saveBlobRaw(m.name, out); }
     else if (a === 'pill') { RV.on = !RV.on; try { localStorage.setItem('rvOn', RV.on ? '1' : '0'); } catch (x) { } pill(); }
     else if (a === 'rec') { const r = RV.recent[+b.dataset.i]; if (r) openAny(r.name, r.blob); }
-    else if (a === 'recl') { const el = modal('Recent outputs', ''); el.querySelector('.rvg').innerHTML = RV.recent.length ? `<table class="t rvl" style="background:var(--card);margin:10px">${RV.recent.map((r, i) => `<tr><td>${esc(r.name)}</td><td class="muted">${r.at.toLocaleTimeString()}</td><td>${(r.blob.size / 1024).toFixed(0)} KB</td><td><button class="btn sm" data-rv="rec" data-i="${i}">Review / download</button></td></tr>`).join('')}</table>` : '<p style="padding:14px">No output yet.</p>'; }
+    else if (a === 'recdl') { const r = RV.recent[+b.dataset.i]; if (r) saveBlobRaw(r.name, r.blob); }   // a click is always allowed by the browser, even when automatic downloads are blocked
+    else if (a === 'newx') newBook();
+    else if (a === 'recl') { const el = modal('Recent outputs', ''); el.querySelector('.rvg').innerHTML = RV.recent.length ? `<table class="t rvl" style="background:var(--card);margin:10px">${RV.recent.map((r, i) => `<tr><td>${esc(r.name)}</td><td class="muted">${r.at.toLocaleTimeString()}</td><td>${(r.blob.size / 1024).toFixed(0)} KB</td><td><button class="btn sm pri" data-rv="recdl" data-i="${i}">⬇ Download</button> <button class="btn sm" data-rv="rec" data-i="${i}">Review</button></td></tr>`).join('')}</table>` : '<p style="padding:14px">No output yet.</p>'; }
   });
   function pill() {
     let p = document.getElementById('rvpill'); if (!p) { p = document.createElement('div'); p.id = 'rvpill'; p.className = 'rvpill'; document.body.appendChild(p); }
-    p.innerHTML = `<span data-rv="pill" title="Click to turn on / off">Review &amp; edit before download: <b>${RV.on ? 'ON' : 'OFF'}</b></span>${RV.recent.length ? ` · <span data-rv="recl">Recent outputs (${RV.recent.length})</span>` : ''}`;
+    p.innerHTML = `<span data-rv="pill" title="Click to turn on / off">Review &amp; edit before download: <b>${RV.on ? 'ON' : 'OFF'}</b></span>${RV.recent.length ? ` · <span data-rv="recl" title="Every file made — click ⬇ if a download did not start">Downloads (${RV.recent.length})</span>` : ''} · <span data-rv="newx" title="Blank Excel workbook: type, add sheets, download as .xlsx or PDF">+ New Excel</span>`;
   }
   try { RV.on = localStorage.getItem('rvOn') !== '0'; } catch (x) { }
   EXT.load.push(async () => pill());
@@ -7323,7 +7389,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v81';
+const SE_VER = 'v82';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
