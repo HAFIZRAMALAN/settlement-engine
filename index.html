@@ -2972,7 +2972,7 @@ async function handleFiles(list) {
       const chip = await ingest(f); S.files.push(chip); if (!chip.ok) bad++;
       if (chip.ok && chip.module === 'A') { S.tab = 'A'; S.termTab = chip.term; }
       else if (chip.ok && chip.module === 'B') S.tab = 'B'; else if (chip.ok && chip.module === 'C') S.tab = 'C'; else if (chip.ok && chip.module === 'L') S.tab = 'L'; else if (chip.ok && chip.module === 'K') S.tab = 'K'; else if (chip.ok && chip.module === 'T') S.tab = 'T'; else if (chip.ok && chip.module === 'E') S.tab = 'E'; else if (chip.ok && EXT.render[chip.module]) S.tab = chip.module;
-      if (!chip.ok) toast(`${f.name}: ${chip.note || 'not recognised'}`, 'bad');
+      if (!chip.ok && bad <= 3) toast(`${f.name}: ${chip.note || 'not recognised'}`, 'bad');   // the rest are counted in the summary toast
     }
     if (files.length > 1) toast(`${files.length - bad} of ${files.length} files read${bad ? ` · ${bad} not recognised` : ''}`, bad ? 'warn' : 'ok');
   });
@@ -3707,7 +3707,7 @@ function pvList() {
   out.forEach(v => {
     const e = PV.ed[v.key] || {};
     const ds = (pvCfg().docset || {})[v.series] || {};
-    v.date = (e.date && anyDate(e.date)) || (ds.date && anyDate(ds.date)) || pvNext(v.to, v.P && v.P.lag);
+    v.date = (e.date && anyDate(e.date)) || (ds.date && anyDate(ds.date)) || v.payDate || pvNext(v.to, v.P && v.P.lag);
     if (!e.date && !ds.date && /^ferml\|/.test(v.key)) { const w = toUTC(v.date).getUTCDay(); if (w === 6 || w === 0) v.date = pvNext(v.date, w === 6 ? 2 : 1); }   // shortcut: weekends only, public holidays not known — change the date on the card
     if (v.rb && pvMk(v.date) !== pvCut(v.to, v.P)) { PV.pm = pvMk(v.date); try { const n = v.rb(); if (n) Object.assign(v, { lines: n.lines, warn: n.warn, srcBank: n.srcBank, skip: n.skip }); } catch (er) { console.error(er); } finally { PV.pm = null; } }
     // every line can be changed on its card: account, description, amount, project; removed lines can be put back
@@ -3777,13 +3777,78 @@ function pvTsv(list, series, head) {
 }
 
 /* ---------------- intake: files dropped while Import Cashbook is open ---------------- */
+/* ---- fast workbook loading for the PV / JV readers: big sheets nobody reads (RAW_ONLINE, transaction Detail …) keep their first rows only ---- */
+const PV_KEEP = /^(SETTLEMENT|Summary|settlement listing|sales report)$/i;
+async function pvZip(buf) {
+  let z; try { z = await JSZip.loadAsync(buf); } catch (e) { return null; }
+  const wx = z.file('xl/workbook.xml'), rx = z.file('xl/_rels/workbook.xml.rels'); if (!wx || !rx) return null;
+  const w = await wx.async('string'), r = await rx.async('string'), rid = {}, un = t => t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+  (r.match(/<Relationship\b[^>]*>/g) || []).forEach(t => { const i = /\bId="([^"]+)"/.exec(t), g = /\bTarget="([^"]+)"/.exec(t); if (i && g) rid[i[1]] = g[1].startsWith('/') ? g[1].slice(1) : 'xl/' + g[1]; });
+  const sheets = (w.match(/<sheet\b[^>]*>/g) || []).map(t => ({ name: un((/\bname="([^"]*)"/.exec(t) || [])[1] || ''), path: rid[(/\br:id="([^"]+)"/.exec(t) || [])[1]] }));
+  return { z, sheets };
+}
+// the start of a sheet's XML up to its first n rows, inflating only that much (a 6 MB Detail sheet stops after a few KB)
+function pvHead(f, n) {
+  return new Promise(res => {
+    let x = '', done = false; const st = f.internalStream('string');
+    const fin = () => { if (done) return; done = true; try { st.pause(); } catch (e) { } res(x); };
+    st.on('data', d => { if (done) return; x += d; const a = x.indexOf('<sheetData>'); if (a >= 0 && pvRowsEnd(x, a + 11, x.length, n) >= 0) fin(); }).on('end', fin).on('error', fin).resume();
+  });
+}
+// the end of the first n <row> elements of a sheet's XML (or -1)
+function pvRowsEnd(x, a, b, n) {
+  let p = a, k = 0;
+  while (p < b && k < n) { const s0 = x.indexOf('<row', p); if (s0 < 0 || s0 >= b) return -1; const gt = x.indexOf('>', s0); if (x[gt - 1] === '/') p = gt + 1; else { const e = x.indexOf('</row>', gt); if (e < 0) return -1; p = e + 6; } k++; }
+  return k === n ? p : -1;
+}
+async function pvLoad(buf, Z) {
+  if (!Z) return loadXlsx(buf);
+  let cut = false;
+  for (let i = 0; i < Z.sheets.length; i++) {
+    const s = Z.sheets[i], f = s.path && Z.z.file(s.path); if (!f || i === 0 || PV_KEEP.test(s.name)) continue;
+    if (((f._data || {}).uncompressedSize || 0) < 3e5) continue;   // small sheets stay whole (TBS SALES, KLIA …)
+    const x = await pvHead(f, 60), a0 = x.indexOf('<sheetData>'); if (a0 < 0) continue;
+    const e = pvRowsEnd(x, a0 + 11, x.length, 60); if (e < 0) continue;
+    Z.z.file(s.path, x.slice(0, e) + '</sheetData></worksheet>'); cut = true;
+  }
+  if (cut) Z.z.remove('xl/calcChain.xml');
+  // unchanged parts are copied as they are (DEFLATE → no recompression); only the cut sheets are packed again
+  return loadXlsx(cut ? await Z.z.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE', compressionOptions: { level: 1 } }) : buf);
+}
+// column B doc numbers of every sheet, read from the XML (same result as pvReadCashbook)
+async function pvCashbookFast(Z) {
+  const ssf = Z.z.file('xl/sharedStrings.xml'), ss = [];
+  if (ssf) { const x = await ssf.async('string'); (x.match(/<si>[\s\S]*?<\/si>/g) || []).forEach(si => ss.push((si.match(/<t[^>]*>([^<]*)<\/t>/g) || []).map(t => t.replace(/<[^>]+>/g, '')).join(''))); }
+  const last = {};
+  for (const s of Z.sheets) {
+    const f = s.path && Z.z.file(s.path); if (!f) continue; const x = await f.async('string');
+    const re = /<c r="B(\d+)"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g; let m;
+    while ((m = re.exec(x))) {
+      if (+m[1] < 4 || !m[3]) continue; const t = (/\bt="([^"]+)"/.exec(m[2]) || [])[1], vv = (/<v>([^<]*)<\/v>/.exec(m[3]) || [])[1], it = (/<t[^>]*>([^<]*)<\/t>/.exec(m[3]) || [])[1];
+      const v = String(t === 's' ? ss[+vv] : t === 'inlineStr' ? it : vv || '').trim(), mm = /^([A-Z0-9]+?)(\d+)\/(\d{4})$/.exec(v); if (!mm) continue;
+      const k = mm[1], yymm = mm[3], n = +mm[2], o = last[k]; if (!o || yymm > o.yymm || (yymm === o.yymm && n > o.n)) last[k] = { doc: v, n, yymm };
+    }
+  }
+  return last;
+}
 async function pvIngest(file) {
   const chip = { name: file.name, kind: '?', note: '', ok: false, module: 'V' };
   const buf = await file.arrayBuffer(), u = new Uint8Array(buf.slice(0, 2));
   if (u[0] === 0x25 && u[1] === 0x50) return typeof pvKtmPdf === 'function' ? pvKtmPdf(file, buf) : null;   // %PDF
   if (!(u[0] === 0x50 && u[1] === 0x4b)) return null;
-  const wb = await loadXlsx(buf), names = wb.worksheets.map(w => w.name);
+  const z = await pvZip(buf);
+  // Import CashBook (4-5 MB): only the doc numbers of column B are needed — read the sheet XML straight, not the whole workbook (37 s → < 1 s)
+  if (z && z.sheets.some(x => /^(MSM2TPV|M1TPV|M3TPV|MPV)\s*$/.test(x.name))) { PV.last = await pvCashbookFast(z); PV.cbFile = file.name; Object.assign(chip, { ok: true, kind: 'Import CashBook (last numbers)', note: Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => o.doc).join(' · ') }); return chip; }
+  const wb = await pvLoad(buf, z), names = wb.worksheets.map(w => w.name);
   if (names.some(n => /^(MSM2TPV|M1TPV|M3TPV|MPV)\s*$/.test(n))) { PV.last = pvReadCashbook(wb); PV.cbFile = file.name; Object.assign(chip, { ok: true, kind: 'Import CashBook (last numbers)', note: Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => o.doc).join(' · ') }); return chip; }
+  const ks = typeof ktmReadSum === 'function' && /KTM/i.test(file.name + ' ' + names.join(' ')) ? ktmReadSum(wb, file.name) : null;
+  if (ks) {
+    const warn = ks.sheetTot != null && ks.sheetTot !== ks.tot ? ` · rows ${fmtC(ks.tot)} ≠ TOTAL ${fmtC(ks.sheetTot)}` : '';
+    ks.days.forEach(x => { const k = dKey(x.date), D = PV.ktm[k] = PV.ktm[k] || { date: x.date, files: [] };
+      KTM_PRODS.forEach(p => { if (x[p] == null) return; if (D[p] != null && !D.sum && D[p] !== x[p]) D.warn = `${p}: payment summary ${fmtC(x[p])} vs revenue sharing PDF ${fmtC(D[p])} — the summary is used`; D[p] = x[p]; });
+      D.sum = true; D.pay = x.pay; if (warn) D.warn = 'KTM PAYMENT SUMMARY' + warn; if (!D.files.includes(file.name)) D.files.push(file.name); });
+    Object.assign(chip, { ok: true, kind: 'PV · KTM (payment summary)', date: ks.days.map(d => dmyStr(d.date)).join(', '), note: `${ks.days.length} day(s) · ${fmtC(ks.tot)}${warn}` }); return chip;
+  }
   const tm = pvReadTbsML(wb, file.name);
   if (tm) { PV.tbs = PV.tbs || {}; PV.tbs[`${dKey(tm.from)}|${dKey(tm.to)}`] = tm; Object.assign(chip, { ok: true, kind: 'PV · TBS (sales masterlist)', date: rangeText(tm.from, tm.to), note: `Kiosk ${fmtC(tm.k ? tm.k.net : 0)} · Online ${fmtC(tm.o ? tm.o.net : 0)}` }); return chip; }
   const fm = pvReadFerryML(wb, file.name);
@@ -4759,6 +4824,22 @@ async function pvKtmPdf(file, buf) {
   Object.assign(chip, { ok: true, kind: `PV · KTM ${r.kind === 'ETS' ? 'ETS / Intercity / Others' : 'Komuter'}`, date: dmyStr(r.date), note: r.kind === 'ETS' ? `ETS ${fmtC(r.ETS)} · Intercity ${fmtC(r.INTERCITY)} · Others ${fmtC(r.OTHERS)}` : `Komuter ${fmtC(r.KOMUTER)}` });
   return chip;
 }
+/* KTM PAYMENT SUMMARY.xlsx ("Bank in template KTM"): REF KTMTENG-yymmdd = sales date, REF2 = ETS / INTERCITY / OTHERS / KOMUTER,
+   Amount = what is paid, Date (ddmmyyyy) = payment date — one file holds every product of the day (replaces the two revenue sharing PDFs) */
+function ktmReadSum(wb, fileName) {
+  const ws = wb.worksheets.find(w => /bank in template ktm/i.test(w.name)) || wb.worksheets[0]; if (!ws) return null;
+  const g = sheetGrid(ws).g, H = (g[0] || []).map(x => pvTxt(x).toUpperCase().replace(/\s*\(EDIT\)/, '').trim());
+  const iR = H.indexOf('REF'), i2 = H.indexOf('REF2'), iD = H.indexOf('DATE'), iA = H.indexOf('AMOUNT'); if ([iR, i2, iA].some(i => i < 0)) return null;
+  const days = {}; let n = 0, tot = 0, sheetTot = null;
+  g.slice(1).forEach(r => {
+    if (/^TOTAL$/i.test(pvTxt(r[iA - 1]))) { sheetTot = cents(r[iA]); return; }
+    const m = /^KTMTENG-(\d{2})(\d{2})(\d{2})$/i.exec(pvTxt(r[iR])), p = pvTxt(r[i2]).toUpperCase(); if (!m || !KTM_PRODS.includes(p)) return;
+    const date = { y: 2000 + +m[1], m: +m[2], d: +m[3] }, k = dKey(date), D = days[k] = days[k] || { date, pay: null };
+    const pd = /^(\d{2})(\d{2})(\d{4})$/.exec(pvTxt(r[iD]).padStart(8, '0')); if (pd) D.pay = { y: +pd[3], m: +pd[2], d: +pd[1] };
+    if (D[p] != null) D[p] += cents(r[iA]); else D[p] = cents(r[iA]); n++; tot += cents(r[iA]);
+  });
+  return n ? { days: Object.values(days), file: fileName, tot, sheetTot } : null;
+}
 // one MPV per run of consecutive days (a weekend is paid together, like MPV01/2611 = 30/10 - 01/11)
 function pvKtmVouchers() {
   if (PV.only) return [];   // no posted KTM month-end journal to copy yet
@@ -4769,12 +4850,12 @@ function pvKtmVouchers() {
     days.forEach(d => {
       const prev = pvMk(d.date) < pvCut(to, P), acc = prev ? P.temp : P.acc, accD = prev ? P.tempD : P.accD;
       KTM_PRODS.forEach(p => { if (d[p] != null) lines.push(pvL(acc, `SALES [${dmyStr(d.date)}] - ${p}`, d[p], accD)); });
-      if (d.ETS == null) warn.push(`${dmyStr(d.date)}: RevenueSharingReportPdf ETS not loaded`);
-      if (d.KOMUTER == null) warn.push(`${dmyStr(d.date)}: RevenueSharingReportPdf KOMUTER not loaded`);
+      if (d.ETS == null) warn.push(`${dmyStr(d.date)}: ETS / Intercity / Others not loaded (KTM PAYMENT SUMMARY.xlsx or RevenueSharingReportPdf ETS)`);
+      if (d.KOMUTER == null) warn.push(`${dmyStr(d.date)}: Komuter not loaded (KTM PAYMENT SUMMARY.xlsx or RevenueSharingReportPdf KOMUTER)`);
       if (d.warn) warn.push(`${dmyStr(d.date)}: ${d.warn}`);
     });
     const tot = lines.reduce((a, l) => a + l.amtC, 0);
-    return { key: `ktm|${dmyStr(from)}|${dmyStr(to)}`, grp: 'KTM', series: P.series, payee: P.payee, desc: `SALES [${rangeText(from, to)}] - KTM/ETS/INTERCITY/OTHERS`, from, to, lines, P, srcBank: tot, srcLbl: 'Revenue sharing reports', file: days.flatMap(d => d.files).join(' + '), warn, ktmDays: days };
+    return { key: `ktm|${dmyStr(from)}|${dmyStr(to)}`, grp: 'KTM', series: P.series, payee: P.payee, desc: `SALES [${rangeText(from, to)}] - KTM/ETS/INTERCITY/OTHERS`, from, to, lines, P, srcBank: tot, srcLbl: days.some(d => d.sum) ? 'KTM PAYMENT SUMMARY' : 'Revenue sharing reports', file: [...new Set(days.flatMap(d => d.files))].join(' + '), warn, ktmDays: days, payDate: days[days.length - 1].pay || null };
   });
 }
 /* RCgen (Maybank bulk payment .txt — same layout and hash as your KTM RCgen file): per day ETS · INTERCITY · OTHERS · KOMUTER,
@@ -5041,7 +5122,7 @@ const mlFile = e => ((e.subject || 'email') + (e.op || e.unknownOp || (e.per && 
 // ferry SALES MASTERLIST: NET PAYABLE = online NET − agent charge (null when the file is not a masterlist)
 async function mlFerPay(a) {
   if (!/SALES[ _]MASTERLIST/i.test(a.name) || typeof pvReadFerryML !== 'function') return null;
-  try { const x = pvReadFerryML(await loadXlsx(a.buf), a.name); if (!x) return null; a.fer = { net: x.on.net - x.ag.tot, bf: x.bf || 0 }; return a.fer.net; } catch (er) { return null; }
+  try { const x = pvReadFerryML(await pvLoad(a.buf, await pvZip(a.buf)), a.name); if (!x) return null; a.fer = { net: x.on.net - x.ag.tot, bf: x.bf || 0 }; return a.fer.net; } catch (er) { return null; }
 }
 // ferry email wording as sent (Mersing 02/11/2026: negative balance · 05/11/2026: undersales b/f fully recovered)
 function mlFerText(text, att) {
@@ -5183,6 +5264,7 @@ async function mlAddFiles(files, quiet) {
   const went = {}, skip = [];
   const curId = () => ML.tsel[ML.page] || (ML_PAGES[ML.page] || [])[0];
   for (const f of files) {
+    await new Promise(r => setTimeout(r, 0));   // let the page breathe between files (hundreds of files never freeze it)
     if (/\.zip$/i.test(f.name) && typeof JSZip !== 'undefined') {
       const z = await JSZip.loadAsync(await f.arrayBuffer()), inner = [];
       for (const [p, ent] of Object.entries(z.files)) { if (ent.dir || /(^|\/)(__MACOSX|\.)/.test(p)) continue; const buf = await ent.async('arraybuffer'); inner.push({ name: p.split('/').pop(), size: buf.byteLength, arrayBuffer: async () => buf }); }
@@ -7241,7 +7323,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v80';
+const SE_VER = 'v81';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
