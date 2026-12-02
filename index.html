@@ -4180,7 +4180,8 @@ function cuView(P) {
   const rows = parts.flatMap(p => p.rows);
   return { rows, parts, combine: !!d.combine, H: d.H, file: parts.length === 1 ? parts[0].file : `${parts.length} files · ${rows.length} rows` };
 }
-function cuEval(expr, get) { const js = expr.replace(/^=/, '').replace(/\[([^\]]+)\]/g, (m, k) => `(${+get(k) || 0})`); if (/[^0-9+\-*/(). ,A-Za-z_]/.test(js.replace(/ROUND|ABS|MIN|MAX/g, ''))) return 0; try { return Function('ROUND', 'ABS', 'MIN', 'MAX', `return (${js})`)(ROUND, Math.abs, Math.min, Math.max); } catch (e) { return 0; } }
+// no other names than ROUND/ABS/MIN/MAX: a column header like =eval(...) in a dropped file must never run
+function cuEval(expr, get) { const js = expr.replace(/^=/, '').replace(/\[([^\]]+)\]/g, (m, k) => `(${+get(k) || 0})`); if (/[^0-9+\-*/(). ,]/.test(js.replace(/ROUND|ABS|MIN|MAX/g, ''))) return 0; try { return Function('ROUND', 'ABS', 'MIN', 'MAX', `return (${js})`)(ROUND, Math.abs, Math.min, Math.max); } catch (e) { return 0; } }
 function cuRows(P, D) {
   return D.rows.map((raw, i) => {
     const out = {};
@@ -7394,7 +7395,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v83';
+const SE_VER = 'v84';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
