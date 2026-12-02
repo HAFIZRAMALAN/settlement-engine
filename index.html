@@ -3742,7 +3742,7 @@ function pvRows(v, r0) {
   const P = v.P, rows = [], n = v.lines.length, last = r0 + n - 1;
   v.lines.forEach((l, i) => {
     const o = { M: l.acc, N: 1, O: l.proj != null ? l.proj : P.proj, R: l.desc, Z: l.amtC / 100 };
-    if (i === 0) Object.assign(o, { B: v.doc, C: toUTC(v.date), D: 'PV', E: v.payee, F: v.desc, G: 'MYR', H: 1, I: 1, K: 'F', AE: v.pm || P.pm, AG: fx(n > 1 ? `SUM(Z${r0}:Z${last})` : `Z${r0}`, v.total / 100), AI: 1, AN: P.by, AO: P.float || 2, AP: 'F' });
+    if (i === 0) Object.assign(o, { B: v.doc, C: toUTC(v.date), D: v.docType || 'PV', E: v.payee, F: v.desc, G: 'MYR', H: 1, I: 1, K: 'F', AE: v.pm || P.pm, AG: fx(n > 1 ? `SUM(Z${r0}:Z${last})` : `Z${r0}`, v.total / 100), AI: 1, AN: P.by, AO: P.float || 2, AP: 'F' });
     if (i === 0 && v.bc) o.AH = v.bc / 100;
     rows.push(o);
   });
@@ -3870,7 +3870,7 @@ EXT.load.push(async () => { PV.cfg = await DB.get('pvCfg', null); pvCfg(); });
 
 /* ---------------- screen ---------------- */
 const PV_GRPS = [['ALL', 'All vouchers'], ['KT', 'Kuala Terengganu'], ['MS', 'Melaka Sentral'], ['PRO', 'Prolintas'], ['KLIA', 'KLIA TQMS'], ['FERRY', 'Ferry'], ['TBS', 'TBS'], ['SET', 'Codes & numbering']];
-const pvInGrp = (v, g) => g === 'ALL' || v.grp === g || (g === 'PRO' && (v.grp === 'SILK' || v.grp === 'LKSA')) || (g === 'FERRY' && /^fer(ry|ml)\|/.test(v.key)) || (g === 'TBS' && v.grp === 'TBS');
+const pvInGrp = (v, g) => g === 'ALL' || v.grp === g || (g === 'PRO' && (v.grp === 'SILK' || v.grp === 'LKSA')) || (g === 'FERRY' && /^fer(ry|ml)\|/.test(v.key)) || (g === 'TBS' && v.grp === 'TBS') || (g === 'QRWP' && (v.grp === 'QRNSS' || v.grp === 'WAVPAY'));
 function pvCard(v) {
   const e = PV.ed[v.key] || {}, money = c => fmtC(c), id = esc(v.key);
   const bad = !v.ok, diff = v.srcBank != null ? v.total - v.manC - v.srcBank : 0;
@@ -4539,7 +4539,7 @@ const jvMonths = (a, b) => { const o = []; for (let m = pvMk(a); m <= pvMk(b); m
 const jvSpan = (v, m) => rangeText(pvMk(v.from) === m ? v.from : { y: Math.floor(m / 100), m: m % 100, d: 1 }, pvMk(v.to) === m ? v.to : jvEom(m));
 const jvSt = g => g === 'TANJUNG GEMOK' ? 'TG' : g;
 const jvType = v => /^bus\|KT\|/.test(v.key) ? 'KT' : /^bus\|MS\|/.test(v.key) ? 'MS' : /^pro\|/.test(v.key) ? 'PRO' : /^fer(ml|ry)\|/.test(v.key) ? 'FER' : /^klia\|/.test(v.key) ? 'KLIA' : '';
-const jvGrp = e => ({ KT: 'KT', MS: 'MS', PRO: 'PRO', FER: 'FERRY', FERN: 'FERRY', KLIA: 'KLIA', CPRO: 'PRO', CFER: 'FERRY' })[e.t] || 'ALL';
+const jvGrp = e => ({ KT: 'KT', MS: 'MS', PRO: 'PRO', FER: 'FERRY', FERN: 'FERRY', KLIA: 'KLIA', CPRO: 'PRO', CFER: 'FERRY', CQR: 'QRWP', CWP: 'QRWP' })[e.t] || 'ALL';
 // wording of each line, as in the posted journals
 function jvLineDesc(t, v, l, r) {
   const st = jvSt(v.grp), k = l.k;
@@ -4617,7 +4617,7 @@ function jvList() {
   const col = [], byDate = new Map();
   all.filter(e => e.t === 'PRO' || e.t === 'FER').forEach(e => { const k = (e.t === 'PRO' ? 'CPRO' : 'CFER|' + e.grp) + '|' + dKey(e.date); if (!byDate.has(k)) byDate.set(k, []); byDate.get(k).push(e); });
   byDate.forEach((list, k) => { const j = jvCollection(k.startsWith('CPRO') ? 'CPRO' : 'CFER', list, list[0].date, C); if (j.lines.length) col.push(j); });   // agent-only month-end: no sales to collect
-  const res = [...all, ...col];
+  const res = [...all, ...col, ...(typeof qwJvs === 'function' ? qwJvs(C) : [])];   // QR NSS · WavPay collection (ext/qrwave.js)
   // order like the team numbers them: Prolintas, its collection, ferry, collection, KT, MS, KLIA, ferry days with nothing to pay
   const ord = { PRO: 1, CPRO: 2, FER: 3, CFER: 4, KT: 5, MS: 6, KLIA: 7, FERN: 8 };
   res.forEach(e => { const x = JV.ed[e.key] || {}; if (x.date) { const d = anyDate(x.date); if (d) e.date = d; } if (x.desc != null) e.desc = x.desc; e.off = x.off != null ? x.off : !!(e.col && e.mcMissing); e.dr = e.lines.reduce((a, l) => a + Math.max(l.amtC, 0), 0); e.cr = e.lines.reduce((a, l) => a + Math.max(-l.amtC, 0), 0); e.ok = e.dr === e.cr && e.dr > 0; });
@@ -4655,7 +4655,7 @@ function jvTsv(list, head) {
 { const i = TABS.findIndex(t => t[0] === 'V'); TABS.splice(i < 0 ? TABS.length : i + 1, 0, ['J', 'Import JV', 'AutoCount journal entries']); }
 
 /* ---------------- screen ---------------- */
-const JV_GRPS = [['ALL', 'All journals'], ['KT', 'Kuala Terengganu'], ['MS', 'Melaka Sentral'], ['PRO', 'Prolintas'], ['FERRY', 'Ferry'], ['KLIA', 'KLIA TQMS'], ['SET', 'Journal settings']];
+const JV_GRPS = [['ALL', 'All journals'], ['KT', 'Kuala Terengganu'], ['MS', 'Melaka Sentral'], ['PRO', 'Prolintas'], ['FERRY', 'Ferry'], ['KLIA', 'KLIA TQMS'], ['QRWP', 'QR NSS · WavPay'], ['SET', 'Journal settings']];
 function jvCard(e) {
   const id = esc(e.key), C = jvCfg(), money = c => c ? fmtC(c) : '';
   return `<section class="pvc jvc${e.off ? ' off' : ''}" data-k="${id}">
@@ -4670,7 +4670,7 @@ function jvCard(e) {
   <div class="scroll"><table class="t dense pvl jvl"><tr><th>Acc. No.</th><th>Account Desc.</th><th>Description</th><th>Proj. No.</th><th class="r">DR</th><th class="r">CR</th></tr>
   ${e.lines.map(l => `<tr class="${l.k === 'net' ? 'net' : ''}"><td class="${l.acc ? '' : 'miss'}">${esc(l.acc || 'set code')}</td><td class="muted">${esc(l.accD || '')}</td><td>${esc(l.desc)}</td><td>${esc(l.proj || '')}</td><td class="r">${money(Math.max(l.amtC, 0))}</td><td class="r">${money(Math.max(-l.amtC, 0))}</td></tr>`).join('')}
   <tr class="tot"><td colspan="4" class="r"><b>Total</b></td><td class="r"><b>${fmtC(e.dr)}</b></td><td class="r"><b>${fmtC(e.cr)}</b></td></tr></table></div>
-  ${e.col ? `<div class="jvmc"><b>Merchant charges</b> <small class="muted">from the payout statement</small>${e.colHws.map(hw => `<label>${esc(hw)} <input class="in r" data-act="jvmc" data-id="${esc(e.colId)}" data-hw="${esc(hw)}" value="${e.colMc[hw] != null ? (e.colMc[hw] / 100).toFixed(2) : ''}" placeholder="0.00" size="9">${e.colAuto.includes(hw) ? ' <small class="muted">from PS file</small>' : ''}</label>`).join('')}</div>` : ''}
+  ${e.col && e.colHws.length ? `<div class="jvmc"><b>Merchant charges</b> <small class="muted">from the payout statement</small>${e.colHws.map(hw => `<label>${esc(hw)} <input class="in r" data-act="jvmc" data-id="${esc(e.colId)}" data-hw="${esc(hw)}" value="${e.colMc[hw] != null ? (e.colMc[hw] / 100).toFixed(2) : ''}" placeholder="0.00" size="9">${e.colAuto.includes(hw) ? ' <small class="muted">from PS file</small>' : ''}</label>`).join('')}</div>` : ''}
   <div class="pvfoot"><div>${e.warn.map(w => `<span class="pill warnp">${esc(w)}</span>`).join(' ')}</div>
   <div class="pvtot"><span class="${e.ok ? 'ok' : 'bad'}">${e.ok ? 'Balanced ✓' : `Not balanced · DR ${fmtC(e.dr)} CR ${fmtC(e.cr)}`}</span>${e.t !== 'FERN' && !e.col ? `<span class="muted">Net to ${esc(e.P.temp)} ${fmtC(Math.abs(e.net || 0))}</span>` : ''}</div></div></section>`;
 }
@@ -4770,7 +4770,7 @@ const ktmLatin = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000)
 function ktmPdfStr(s) {   // PDF literal string body → text
   return s.replace(/\\([nrtbf()\\]|[0-7]{1,3})/g, (m, c) => /^[0-7]/.test(c) ? String.fromCharCode(parseInt(c, 8)) : ({ n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' })[c] || c);
 }
-async function ktmPdfItems(buf) {
+async function ktmPdfItems(buf, tm) {
   const u8 = new Uint8Array(buf), raw = ktmLatin(u8), pages = [], re = /stream\r?\n/g;
   let m;
   while ((m = re.exec(raw))) {
@@ -4785,8 +4785,9 @@ async function ktmPdfItems(buf) {
     if (!txt || !/\bTj\b/.test(txt)) continue;
     const items = [], tr = /BT([\s\S]*?)ET/g; let b;
     while ((b = tr.exec(txt))) {
-      let x = 0, y = 0; const tok = /(-?[\d.]+)\s+(-?[\d.]+)\s+Td|\(((?:\\.|[^\\)])*)\)\s*Tj/g; let k;
-      while ((k = tok.exec(b[1]))) { if (k[1] != null) { x = +k[1]; y = +k[2]; } else items.push({ x, y, t: ktmPdfStr(k[3]).trim() }); }
+      // "x y Td" (Reporting Services); with tm also "a b c d x y Tm" (RevPay statements) — the KTM reports read as before
+      let x = 0, y = 0; const tok = /(-?[\d.]+)\s+(-?[\d.]+)\s+(Td|Tm)\b|\(((?:\\.|[^\\)])*)\)\s*Tj/g; let k;
+      while ((k = tok.exec(b[1]))) { if (k[1] != null) { if (k[3] === 'Td' || tm) { x = +k[1]; y = +k[2]; } } else items.push({ x, y, t: ktmPdfStr(k[4]).trim() }); }
     }
     pages.push(items.filter(i => i.t));
   }
@@ -6001,6 +6002,431 @@ document.addEventListener('change', async e => {
   if (t.dataset.act === 'msname') { MS.names[t.dataset.v] = clean(t.value); await DB.set('msNames', MS.names); }
   if (t.dataset.act === 'mstype') MS.types[t.dataset.v] = t.value;
 });
+
+
+/* ===== ext: qrwave.js ===== */
+/* ====================== QR NSS (RevPay DuitNow QR) · WAVPAY — KTMB payments collected into NSS Maybank collection account ======================
+   Sources (your folders Z:\KTM\QR NSS and Z:\KTM\WAVPAY):
+   - RevPay daily PDF (ST01MER00000144525yyyymmdd.pdf: invoice · daily statement · transaction details)
+       → saved as "yymm QR NSS KTMB - dd.mm.yyyy.pdf", the name in your DETAILED BY MONTH folders
+   - WavPay portal CSV export (merchantId,transDateTime,refNo,…) → one "SETTLEMENT REPORT WAVEPAY yymmdd.xlsx" per day.
+       The day = the first 8 digits of refNo (yyyymmdd) — exactly the rows of your 261102 / 261117 / 261126 reports.
+   - Maybank CSV statement (collection account): QR = credit "DNQR<yyyymmdd>576432" (that sales day);
+       WavPay = credit from "WAVPAY SYSTEMS", ref yyyymmdd… settles the day before (WAVEPAY SUMMARY column AH)
+   - KTMB TCT to NSS yyyy.xlsx, sheet "Summary yymm": ETS rows 13–43, KOMUTER rows 50–80, col I Wavpay, col L Duit Now QR NSS
+   - QR NSS KTMB MASTER SUMMARY / WAVEPAY SUMMARY dropped → the same workbook back with the new rows only
+       (paste sheets + key-in cells). Formulas, formats and your own entries are left as they are; empty cells only.
+   Posting — no posted QR NSS / WavPay voucher seen yet, so the sales and temporary accounts are blank until set in Cash Book codes:
+   - Import Cashbook: one OR per bank credit, CR the temporary control account
+   - Import JV, collection per sales month: CR sales (sales − refund) · DR 733-0000 MDR / fee · DR temp net (rule of JV-015 / JV-021) */
+const QW = { qr: {}, wp: {}, bank: {}, tct: {}, mQr: null, mWp: null, from: '' };
+const QW_QRREF = /^DNQR(\d{4})(\d{2})(\d{2})576432$/;
+PV_DEF.QRNSS = { label: 'QR NSS (RevPay)', series: 'OR', payee: 'REVENUE SOLUTION SDN BHD', proj: 'KTM', acc: '', contra: '', temp: '', pm: 'MAYBANK - PUTRA INDA', by: 'TRANSFER', bc: 0, float: 2, accD: 'QR NSS SALES', tempD: 'QR NSS COLLECTION' };
+PV_DEF.WAVPAY = { label: 'WavPay', series: 'OR', payee: 'WAVPAY SYSTEMS SDN BHD', proj: 'KTM', acc: '', contra: '', temp: '', pm: 'MAYBANK - PUTRA INDA', by: 'TRANSFER', bc: 0, float: 2, accD: 'WAVPAY SALES', tempD: 'WAVPAY COLLECTION' };
+['QRNSS', 'WAVPAY'].forEach(k => { if (!PV_ORDER.includes(k)) PV_ORDER.push(k); });
+if (!PV_GRPS.some(g => g[0] === 'QRWP')) PV_GRPS.splice(PV_GRPS.findIndex(g => g[0] === 'SET'), 0, ['QRWP', 'QR NSS · WavPay']);
+{ const i = TABS.findIndex(t => t[0] === 'T'); TABS.splice(i < 0 ? TABS.length : i + 1, 0, ['W', 'QR NSS · WavPay', 'KTMB counter QR · WavPay app']); }
+
+const qwYmd = s => { const m = /^(\d{4})(\d{2})(\d{2})/.exec(s); return m ? { y: +m[1], m: +m[2], d: +m[3] } : null; };
+const qwYYMM = o => `${String(o.y).slice(2)}${pad(o.m)}`;
+const qwSerial = o => Math.round(Date.UTC(o.y, o.m - 1, o.d) / 864e5) + 25569;
+const qwMon = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+/* ---------- RevPay PDF ---------- */
+async function qwReadQr(buf) {
+  const pages = await ktmPdfItems(buf, true); if (!pages.length) return null;
+  const txt = pages.flat().map(i => i.t).join(' ');
+  if (!/MERCHANT DAILY STATEMENT/i.test(txt) || !/MER00000144525/.test(txt)) return null;
+  const rm = /ST01MER00000144525(\d{8})/.exec(txt), date = rm && qwYmd(rm[1]); if (!date) return null;
+  const money = t => /^-?[\d,]+\.\d\d$/.test(t) ? cents(t.replace(/,/g, '')) : null, txns = []; let sub = null;
+  pages.forEach(pg => {
+    const rows = new Map(); pg.forEach(i => { const y = Math.round(i.y * 2) / 2; if (!rows.has(y)) rows.set(y, []); rows.get(y).push(i); });
+    [...rows.keys()].sort((a, b) => b - a).forEach(y => {
+      const r = rows.get(y).sort((a, b) => a.x - b.x), all = r.map(i => i.t).join(' '), am = r.map(i => money(i.t)).filter(v => v != null);
+      if (/^SUB TOTAL/i.test(r[0].t)) { sub = am; return; }
+      const no = r.find(i => /^\d{18}$/.test(i.t)); if (!no || am.length < 5) return;
+      const wal = /(\d{8}[A-Z]{8}\d+)/.exec(all), ref = /REFUND for:\s*(\d{18})/i.exec(all), tid = r.find(i => /^\d{8}$/.test(i.t));
+      txns.push({ tid: tid ? tid.t : '', no: no.t, wallet: wal ? wal[1] : '', amtC: am[0], mdrPct: am[1] / 10000, discC: am[2], sstC: am[3], finalC: am[4], refOf: ref ? ref[1] : '' });
+    });
+  });
+  if (!txns.length) return null;
+  const s = qwQrSum(txns), warn = [];
+  // the SUB TOTAL row: purchase · disc (as a positive total) · sst · final
+  if (sub && sub.length >= 4 && (sub[0] !== s.amtC || sub[3] !== s.netC)) warn.push(`PDF SUB TOTAL ${fmtC(sub[0])} / ${fmtC(sub[3])} differs from the rows read ${fmtC(s.amtC)} / ${fmtC(s.netC)}`);
+  if (txns.some(t => t.amtC - t.discC - t.sstC !== t.finalC && t.amtC + t.discC - t.sstC !== t.finalC)) warn.push('A row where amount − MDR − SST is not the final amount');
+  return { date, txns, warn };
+}
+// sales · refund (positive) · MDR · MDR given back on refunds · SST · net — the columns of your month sheet
+function qwQrSum(txns) {
+  const o = { n: txns.length, salesC: 0, refundC: 0, mdrC: 0, backC: 0, sstC: 0, amtC: 0, netC: 0 };
+  txns.forEach(t => { if (t.amtC < 0) { o.refundC -= t.amtC; o.backC += t.discC; } else { o.salesC += t.amtC; o.mdrC += t.discC; } o.sstC += t.sstC; o.amtC += t.amtC; o.netC += t.finalC; });
+  return o;
+}
+const qwPdfName = d => `${qwYYMM(d)} QR NSS KTMB - ${pad(d.d)}.${pad(d.m)}.${d.y}.pdf`;
+
+/* ---------- WavPay CSV export / daily settlement report ---------- */
+const QW_WPH = ['merchantId', 'transDateTime', 'refNo', 'merchRefNo', 'account', 'grossAmount', 'fee', 'net', 'tradeStatus', 'merchantName', 'refundStatus', 'refundDescr', 'paymentMethod', 'channel', 'serviceFee', 'paymentSource', 'state', 'rewardId', 'rewardAction', 'rewardDiscount'];
+function qwWpTxn(raw) {
+  const o = {}; QW_WPH.forEach((h, i) => { o[h] = raw[i] == null ? '' : String(raw[i]); });
+  // report day = refNo yyyymmdd (your 261102 report: 243 rows, all refNo 20261102…, some exported as 2026-11-01T17:xxZ)
+  const rep = qwYmd(o.refNo) || qwYmd(o.transDateTime.replace(/-/g, '')); if (!rep || !o.refNo) return null;
+  const ms = /^GHPKTM(\d{13})/.exec(o.merchRefNo), t = ms ? +ms[1] : Date.parse(o.transDateTime), my = isNaN(t) ? rep : fromJsDate(new Date(t + 8 * 36e5));
+  return { raw: QW_WPH.map(h => o[h]), rep, myt: my, ts: o.transDateTime, refNo: o.refNo, mref: o.merchRefNo, method: o.paymentMethod, channel: o.channel, grossC: cents(o.grossAmount), feeC: cents(o.fee), netC: cents(o.net), refund: o.refundStatus !== 'null' && o.refundStatus !== '' ? o.refundDescr || o.refundStatus : '' };
+}
+const qwWpName = d => `SETTLEMENT REPORT WAVEPAY ${qwYYMM(d)}${pad(d.d)}.xlsx`;
+// your daily file (2611/SETTLEMENT REPORT WAVEPAY 261126.xlsx, 02/12): Sheet1 = the export columns A:T, bold blue header, "null" left empty, TOTAL row
+async function qwWpReport(d, list) {
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Sheet1', { views: [{ state: 'frozen', ySplit: 1 }] });
+  QW_WPH.forEach((h, i) => { ws.getColumn(i + 1).width = 16; const c = ws.getCell(1, i + 1); c.value = h; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } }; });
+  // by time; two payments in the same 1/100 s keep the export's order (your own files differ there: 261125 vs 261129)
+  const rows = list.slice().sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0);
+  rows.forEach((t, i) => t.raw.forEach((v, j) => { if (v === '' || v === 'null') return; ws.getCell(2 + i, j + 1).value = j === 1 || j === 2 || j === 3 ? v : (/^-?\d+(\.\d+)?$/.test(v) && v.length < 16 ? +v : v); }));
+  const tr = 2 + rows.length, sum = k => rows.reduce((a, t) => a + t[k], 0) / 100;
+  ws.getCell(tr, 1).value = 'TOTAL'; [['F', 'grossC'], ['G', 'feeC'], ['H', 'netC']].forEach(([c, k]) => { ws.getCell(`${c}${tr}`).value = fx(`SUM(${c}2:${c}${tr - 1})`, sum(k)); });
+  ['A', 'F', 'G', 'H'].forEach(c => { ws.getCell(`${c}${tr}`).font = { bold: true }; });
+  return wbBlob(wb);
+}
+
+/* ---------- Maybank CSV statement ---------- */
+function qwReadBank(g) {
+  const H = g[0].map(x => String(x).replace(/^\ufeff/, '').trim()), ix = n => H.indexOf(n);
+  const iP = ix('Posting Date'), iT = ix('Processing Time'), iD = ix('Transaction Description'), iR = ix('Transaction Ref'), iC = ix('Credit'), iF = ix('Transaction Description 2');
+  if ([iP, iD, iR, iC].some(i => i < 0)) return null;
+  const out = [];
+  g.slice(1).forEach(r => {
+    const amtC = cents(String(r[iC]).replace(/,/g, '')); if (!amtC || amtC < 0) return;
+    const pm = /^(\d{1,2})\/([A-Za-z]{3})\/(\d{4})/.exec(String(r[iP])); if (!pm) return;
+    const date = { y: +pm[3], m: qwMon.indexOf(pm[2].toUpperCase()) + 1, d: +pm[1] }, ref = String(r[iR]).trim(), desc = String(r[iD]).trim(), from = String(r[iF] || '').trim();
+    const q = QW_QRREF.exec(ref) || QW_QRREF.exec(desc);
+    if (q) { out.push({ kind: 'QR', ref: q[0], date, time: String(r[iT] || '').replace(/ MY.*$/, ''), amtC, from, sales: { y: +q[1], m: +q[2], d: +q[3] }, raw: r.map(x => x == null ? '' : String(x)) }); return; }
+    if (/WAVPAY SYSTEMS/i.test(from)) { const d0 = qwYmd(ref) || date; out.push({ kind: 'WP', ref, date, time: String(r[iT] || '').replace(/ MY.*$/, ''), amtC, from, sales: pvNext(d0, -1), raw: r.map(x => x == null ? '' : String(x)) }); }
+  });
+  return out;
+}
+
+/* ---------- small xlsx XML reader / writer (keeps every formula, style and sheet as it is) ---------- */
+const qwColN = c => [...c].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0);
+const qwColL = n => { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+const qwXesc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const qwXun = s => String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+async function qwSS(z) { const f = z.file('xl/sharedStrings.xml'), ss = []; if (f) { const x = await f.async('string'); (x.match(/<si>[\s\S]*?<\/si>/g) || []).forEach(si => ss.push(qwXun((si.match(/<t[^>]*>([^<]*)<\/t>/g) || []).map(t => t.replace(/<[^>]+>/g, '')).join('')))); } return ss; }
+// sheet XML → { head, rows: [{ r, xml }], tail } so thousands of rows are edited in one pass
+function qwRows(xml) {
+  const a = xml.indexOf('<sheetData'), b = xml.indexOf('</sheetData>'); if (a < 0) throw new Error('sheetData not found');
+  if (b < 0) { const e = xml.indexOf('/>', a); return { head: xml.slice(0, a) + '<sheetData>', rows: [], tail: '</sheetData>' + xml.slice(e + 2) }; }
+  const s = xml.indexOf('>', a) + 1, body = xml.slice(s, b), rows = [], re = /<row\b[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g; let m;
+  while ((m = re.exec(body))) rows.push({ r: +(/\br="(\d+)"/.exec(m[0]) || [])[1], xml: m[0] });
+  return { head: xml.slice(0, s), rows, tail: xml.slice(b) };
+}
+const qwJoin = R => R.head + R.rows.map(r => r.xml).join('') + R.tail;
+function qwCellsOf(rowXml) { const out = [], re = /<c\b[^>]*?(?:\/>|>[\s\S]*?<\/c>)/g; let m; while ((m = re.exec(rowXml))) out.push({ ref: (/\br="([A-Z]+)\d+"/.exec(m[0]) || [])[1], xml: m[0] }); return out; }
+function qwVal(cx, ss) {
+  if (!cx) return null; const t = (/\bt="([^"]+)"/.exec(cx) || [])[1], v = (/<v>([^<]*)<\/v>/.exec(cx) || [])[1];
+  if (t === 's') return v == null ? null : ss[+v]; if (t === 'inlineStr') { const it = /<t[^>]*>([^<]*)<\/t>/.exec(cx); return it ? qwXun(it[1]) : ''; }
+  if (t === 'str') return v == null ? null : qwXun(v); if (v == null || v === '') return null; return isNaN(+v) ? v : +v;
+}
+// rowsMap: Map(r → { col: value }); value number | string; empty cells only unless force
+function qwWrite(R, rowsMap, opt) {
+  const idx = new Map(R.rows.map((r, i) => [r.r, i])), styleOf = (r, col) => { for (let k = r - 1; k >= Math.max(1, r - 3); k--) { const i = idx.get(k); if (i == null) continue; const c = qwCellsOf(R.rows[i].xml).find(x => x.ref === col); if (c) return (/\bs="(\d+)"/.exec(c.xml) || [])[1]; } return null; };
+  const diffs = [];
+  [...rowsMap.keys()].sort((a, b) => a - b).forEach(r => {
+    let i = idx.get(r);
+    if (i == null) { const row = { r, xml: `<row r="${r}"></row>` }; let at = R.rows.findIndex(x => x.r > r); if (at < 0) at = R.rows.length; R.rows.splice(at, 0, row); R.rows.forEach((x, j) => idx.set(x.r, j)); i = idx.get(r); }
+    let rx = R.rows[i].xml.replace(/^<row\b([^>]*?)\/>$/, '<row$1></row>');
+    const open = /^<row\b[^>]*>/.exec(rx)[0], cells = qwCellsOf(rx);
+    Object.entries(rowsMap.get(r)).forEach(([col, v]) => {
+      if (v == null || v === '') return;
+      const ex = cells.find(c => c.ref === col), cur = ex ? qwVal(ex.xml, opt.ss) : null, hasF = ex && /<f[\s>]/.test(ex.xml);
+      if (hasF) return;   // never write over a formula
+      if (cur != null && cur !== '' && !opt.force) { if (typeof v === 'number' ? Math.abs(cur - v) > 0.004 : String(cur) !== String(v)) diffs.push({ r, col, was: cur, now: v }); return; }
+      const s = ex ? (/\bs="(\d+)"/.exec(ex.xml) || [])[1] : styleOf(r, col), sa = s ? ` s="${s}"` : '';
+      const nx = typeof v === 'number' ? `<c r="${col}${r}"${sa}><v>${v}</v></c>` : `<c r="${col}${r}"${sa} t="inlineStr"><is><t xml:space="preserve">${qwXesc(v)}</t></is></c>`;
+      if (ex) ex.xml = nx; else cells.push({ ref: col, xml: nx });
+    });
+    cells.sort((a, b) => qwColN(a.ref) - qwColN(b.ref));
+    rx = open.replace(/\s+spans="[^"]*"/, '') + cells.map(c => c.xml).join('') + '</row>';
+    R.rows[i].xml = rx;
+  });
+  return diffs;
+}
+async function qwBook(buf) { const Z = await pvZip(buf); if (!Z) return null; Z.ss = await qwSS(Z.z); return Z; }
+const qwSheet = (Z, re) => Z.sheets.find(s => re.test(s.name));
+async function qwSave(Z, edits) {
+  for (const [path, xml] of edits) Z.z.file(path, xml);
+  const wx = await Z.z.file('xl/workbook.xml').async('string');
+  Z.z.file('xl/workbook.xml', /<calcPr\b/.test(wx) ? wx.replace(/<calcPr\b([^>]*?)\s*\/>/, (m, a) => `<calcPr${a.replace(/\s+fullCalcOnLoad="[^"]*"/, '')} fullCalcOnLoad="1"/>`) : wx.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>'));
+  return Z.z.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: XLSX_MIME });
+}
+
+/* ---------- KTMB TCT to NSS: Summary yymm → per day QR NSS / Wavpay, ETS + KOMUTER ---------- */
+async function qwReadTct(Z) {
+  const out = {}; let n = 0;
+  for (const s of Z.sheets.filter(s => /^Summary \d{4}\s*$/.test(s.name))) {
+    const f = Z.z.file(s.path); if (!f) continue; const R = qwRows(await f.async('string'));
+    R.rows.forEach(row => {
+      const part = row.r >= 13 && row.r <= 43 ? 'E' : row.r >= 50 && row.r <= 80 ? 'K' : ''; if (!part) return;
+      const c = {}; qwCellsOf(row.xml).forEach(x => { if (/^(D|I|L)$/.test(x.ref)) c[x.ref] = qwVal(x.xml, Z.ss); });
+      const dm = /^(\d{4})\.(\d{2})\.(\d{2})$/.exec(String(c.D || '').trim()); if (!dm) return;
+      const d = { y: +dm[1], m: +dm[2], d: +dm[3] }, k = dKey(d), o = out[k] = out[k] || { date: d };
+      if (c.L != null) o['qr' + part] = cents(c.L); if (c.I != null) o['wp' + part] = cents(c.I); n++;
+    });
+  }
+  return n ? out : null;
+}
+
+/* ---------- ingest (runs before the other readers; only these files are taken) ---------- */
+async function qwIngest(file) {
+  const buf = await file.arrayBuffer(), u = new Uint8Array(buf.slice(0, 4)), chip = { name: file.name, kind: '?', note: '', ok: false, module: 'W' };
+  if (u[0] === 0x25 && u[1] === 0x50) {
+    let r = null; try { r = await qwReadQr(buf); } catch (e) { console.error(e); } if (!r) return null;
+    QW.qr[dKey(r.date)] = { ...r, file: file.name, buf };
+    const s = qwQrSum(r.txns);
+    return Object.assign(chip, { ok: true, kind: 'QR NSS · RevPay statement', date: dmyStr(r.date), note: `${s.n} txn · sales ${fmtC(s.salesC)}${s.refundC ? ` · refund ${fmtC(s.refundC)}` : ''} · net ${fmtC(s.netC)} → ${qwPdfName(r.date)}${r.warn.length ? ' · ' + r.warn.join(' · ') : ''}` });
+  }
+  if (u[0] === 0x50 && u[1] === 0x4b) {
+    const Z = await pvZip(buf); if (!Z) return null; const names = Z.sheets.map(s => s.name.trim());
+    if (names.includes('TXN DATA') && names.includes('BANK DATA') && names.some(n => /^[A-Z]{3} \d{4}$/.test(n))) { QW.mQr = { name: file.name, buf }; return Object.assign(chip, { ok: true, kind: 'QR NSS KTMB MASTER SUMMARY', note: 'Will be updated with the new days — ⬇ in QR NSS · WavPay' }); }
+    if (names.some(n => /^TXN_DATA/.test(n)) && names.some(n => /^BANK_CREDITS/.test(n))) { QW.mWp = { name: file.name, buf }; return Object.assign(chip, { ok: true, kind: 'WAVEPAY SUMMARY', note: 'Will be updated with the new transactions and bank credits — ⬇ in QR NSS · WavPay' }); }
+    if (names.some(n => /^Summary \d{4}\s*$/.test(n)) && (names.includes('QR NSS Reconciliation') || /TCT/i.test(file.name))) {
+      Z.ss = await qwSS(Z.z); const t = await qwReadTct(Z); if (!t) return null;
+      Object.assign(QW.tct, t); const ks = Object.values(t).sort((a, b) => dKey(a.date) - dKey(b.date));
+      return Object.assign(chip, { ok: true, kind: 'KTMB TCT to NSS (QR NSS · Wavpay columns)', note: `${ks.length} days · ${dmyStr(ks[0].date)} – ${dmyStr(ks[ks.length - 1].date)}` });
+    }
+    if (names.length === 1 && /^Sheet1$/i.test(names[0]) && /SETTLEMENT REPORT WAVEPAY/i.test(file.name)) {
+      const wb = await loadXlsx(buf), ws = wb.worksheets[0]; if (clean(ws.getCell('A1').value) !== 'merchantId') return null;
+      let n = 0;
+      for (let r = 2; r <= ws.rowCount; r++) { const raw = QW_WPH.map((h, j) => { const v = ws.getCell(r, j + 1).value; return v == null || v === '' ? 'null' : String(v); }); const t = qwWpTxn(raw); if (t && !QW.wp[t.refNo]) { QW.wp[t.refNo] = t; n++; } }
+      return Object.assign(chip, { ok: true, kind: 'WavPay daily file', note: `${n} new transactions` });
+    }
+    if (names.length === 1 && names[0] === 'Settlement') {
+      const wb = await loadXlsx(buf), ws = wb.worksheets[0]; if (!/SETTLEMENT REPORT WAVEPAY/i.test(clean(ws.getCell('A2').value))) return null;
+      let n = 0;
+      for (let r = 5; r <= ws.rowCount; r++) {
+        const ref = clean(ws.getCell(r, 2).value), dt = ws.getCell(r, 4).value; if (!/^\d{12,}/.test(ref) || !(dt instanceof Date)) continue;
+        const ts = dt.toISOString().replace(/\.(\d+)Z$/, (m, f) => '.' + f.replace(/0+$/, '') + 'Z').replace('.Z', 'Z'), g = ws.getCell(r, 7).value, f = ws.getCell(r, 8).value;
+        const t = qwWpTxn(['260908002', ts, ref, clean(ws.getCell(r, 3).value), '', String(num(g) || 0), String(num(f) || 0), String((num(g) || 0) - (num(f) || 0)), 'null', 'NSS IT SOLUTION SDN BHD', 'null', 'null', clean(ws.getCell(r, 5).value), clean(ws.getCell(r, 6).value), 'null', '', 'null', 'null', 'null', 'null']);
+        if (t && !QW.wp[t.refNo]) { QW.wp[t.refNo] = t; n++; }
+      }
+      return Object.assign(chip, { ok: true, kind: 'WavPay settlement report', note: `${n} new transactions` });
+    }
+    return null;
+  }
+  const head = new TextDecoder('utf-8').decode(new Uint8Array(buf.slice(0, 400))).replace(/^\ufeff/, '');
+  if (/^merchantId,transDateTime,refNo,merchRefNo/.test(head)) {
+    const g = parseCsv(new TextDecoder('utf-8').decode(buf)).g; let n = 0, k = 0;
+    g.slice(1).forEach(r => { const t = qwWpTxn(r); if (!t) return; k++; if (!QW.wp[t.refNo]) n++; QW.wp[t.refNo] = t; });
+    const ds = [...new Set(Object.values(QW.wp).map(t => dKey(t.rep)))].sort();
+    return Object.assign(chip, { ok: true, kind: 'WavPay CSV export', note: `${k} transactions (${n} new) · ${ds.length} days` });
+  }
+  if (/^Account Number,Account Type,Account Name/.test(head)) {
+    const list = qwReadBank(parseCsv(new TextDecoder('utf-8').decode(buf)).g); if (!list) return null;
+    list.forEach(b => { QW.bank[b.kind + '|' + b.ref + '|' + b.amtC] = b; });
+    const q = list.filter(b => b.kind === 'QR'), w = list.filter(b => b.kind === 'WP');
+    return Object.assign(chip, { ok: true, kind: 'Maybank statement (QR NSS · WavPay credits)', note: `QR ${q.length} credits ${fmtC(q.reduce((a, b) => a + b.amtC, 0))} · WavPay ${w.length} credits ${fmtC(w.reduce((a, b) => a + b.amtC, 0))}` });
+  }
+  return null;
+}
+if (typeof ingest === 'function') { const _qi = ingest; ingest = async function (file) { try { const c = await qwIngest(file); if (c) return c; } catch (e) { console.error(e); } return _qi(file); }; }
+
+/* ---------- daily reconciliation ---------- */
+function qwDays() {
+  const bq = {}, bw = {};
+  Object.values(QW.bank).forEach(b => { const m = b.kind === 'QR' ? bq : bw, k = dKey(b.sales); (m[k] = m[k] || []).push(b); });
+  const qr = Object.values(QW.qr).map(x => { const s = qwQrSum(x.txns), k = dKey(x.date), B = bq[k] || [], T = QW.tct[k] || {}, bank = B.reduce((a, b) => a + b.amtC, 0), tct = T.qrE != null || T.qrK != null ? (T.qrE || 0) + (T.qrK || 0) : null;
+    return { date: x.date, s, bank: B.length ? bank : null, bdate: B.length ? B[B.length - 1].date : null, ref: `DNQR${x.date.y}${pad(x.date.m)}${pad(x.date.d)}576432`, tE: T.qrE, tK: T.qrK, tct, x }; });
+  // days with a bank credit but no PDF loaded
+  Object.entries(bq).forEach(([k, B]) => { if (!QW.qr[k]) qr.push({ date: B[0].sales, s: null, bank: B.reduce((a, b) => a + b.amtC, 0), bdate: B[B.length - 1].date, ref: B[0].ref, tct: null }); });
+  qr.sort((a, b) => dKey(a.date) - dKey(b.date));
+  const byRep = {}; Object.values(QW.wp).forEach(t => { const k = dKey(t.rep); (byRep[k] = byRep[k] || { date: t.rep, n: 0, g: 0, f: 0, net: 0, ktm: 0, list: [] }); const o = byRep[k]; o.n++; o.g += t.grossC; o.f += t.feeC; o.net += t.netC; if (/^GHPKTM/.test(t.mref)) o.ktm += t.grossC; o.list.push(t); });
+  const byMyt = {}; Object.values(QW.wp).forEach(t => { if (!/^GHPKTM/.test(t.mref)) return; const k = dKey(t.myt); byMyt[k] = (byMyt[k] || 0) + t.grossC; });
+  const ks = new Set([...Object.keys(byRep), ...Object.keys(bw)].map(Number));
+  const wp = [...ks].sort((a, b) => a - b).map(k => { const o = byRep[k], B = bw[k] || [], T = QW.tct[k] || {}, tct = T.wpE != null || T.wpK != null ? (T.wpE || 0) + (T.wpK || 0) : null;
+    return { date: o ? o.date : B[0].sales, o, bank: B.length ? B.reduce((a, b) => a + b.amtC, 0) : null, bdate: B.length ? B[B.length - 1].date : null, tE: T.wpE, tK: T.wpK, tct, myt: byMyt[k] || 0 }; });
+  return { qr, wp };
+}
+const qwSt = (net, bank) => bank == null ? (net ? 'PENDING' : '') : net == null ? 'NO STATEMENT' : bank === net ? 'MATCHED' : 'CHECK';
+
+/* ---------- Import Cashbook: one OR per bank credit ---------- */
+function qwReceipts() {
+  const D = qwDays(), out = [];
+  Object.values(QW.bank).sort((a, b) => dKey(a.date) - dKey(b.date) || (a.ref < b.ref ? -1 : 1)).forEach(b => {
+    const grp = b.kind === 'QR' ? 'QRNSS' : 'WAVPAY', P = pvP(grp), nm = b.kind === 'QR' ? 'QR NSS' : 'WAVPAY', warn = [];
+    const day = (b.kind === 'QR' ? D.qr : D.wp).find(x => dKey(x.date) === dKey(b.sales)), net = day ? (b.kind === 'QR' ? day.s && day.s.netC : day.o && day.o.net) : null;
+    if (net == null) warn.push(`${b.kind === 'QR' ? 'RevPay PDF' : 'WavPay transactions'} of ${dmyStr(b.sales)} not loaded — amount taken from the bank`);
+    else if (net !== day.bank) warn.push(`Bank ${fmtC(day.bank)} vs ${nm} net ${fmtC(net)} for ${dmyStr(b.sales)}`);
+    if (!P.temp) warn.push('Set the temporary control account of ' + P.label + ' in Cash Book codes');
+    out.push({ key: `qwor|${b.kind}|${b.ref}|${b.amtC}`, grp, series: P.series, payee: P.payee, docType: 'OR', desc: `COLLECTION ${nm} [${dmyStr(b.sales)}]`, from: b.sales, to: b.sales, P,
+      lines: [pvL(P.temp, `${nm} [${dmyStr(b.sales)}] - ${b.ref}`, b.amtC, P.tempD, 'net')], srcBank: b.amtC, srcLbl: 'Maybank statement', file: b.ref, warn, payDate: b.date });
+  });
+  return out;
+}
+// the receipts get the same editing and numbering as the PVs, after the PVs of the same series and month
+if (typeof pvList === 'function') { const _pl = pvList; pvList = function () { const out = _pl(), extra = Object.keys(QW.bank).length ? qwReceipts() : []; return extra.length ? qwMergePv(out, extra) : out; }; }
+function qwMergePv(out, extra) {
+  extra.forEach(v => {
+    const e = PV.ed[v.key] || {}, ds = (pvCfg().docset || {})[v.series] || {};
+    v.date = (e.date && anyDate(e.date)) || (ds.date && anyDate(ds.date)) || v.payDate;
+    v.lines = v.lines.map((l, i) => { const o = (e.lines || {})[i]; return { ...(o ? { ...l, ...o, edited: true } : l), oi: i }; });
+    v.removed = v.lines.filter(l => (e.del || {})[l.oi]); v.lines = v.lines.filter(l => !(e.del || {})[l.oi]);
+    (e.extra || []).forEach((x, j) => v.lines.push({ ...x, manual: true, xi: j }));
+    if (e.payee != null) v.payee = e.payee; if (e.desc != null) v.desc = e.desc; v.pm = e.pm != null ? e.pm : v.P.pm;
+    v.off = !!e.off; v.bc = 0; v.total = v.lines.reduce((a, l) => a + (l.amtC || 0), 0); v.manC = v.lines.filter(l => l.manual).reduce((a, l) => a + (l.amtC || 0), 0); v.ok = v.total - v.manC === v.srcBank;
+  });
+  // DocNo: series + running number + /YYMM, continuing after the PVs of the same series and month
+  const cnt = {}; out.forEach(v => { const m = /^(.*?)(\d+)\/(\d{4})$/.exec(v.doc || ''); if (m) { const k = m[1] + '|' + m[3]; cnt[k] = Math.max(cnt[k] || 0, +m[2]); } });
+  extra.sort((a, b) => dKey(a.date) - dKey(b.date) || (a.grp < b.grp ? -1 : 1)).forEach(v => {
+    const e = PV.ed[v.key] || {}, ds = (pvCfg().docset || {})[v.series] || {}, code = ds.code || v.series, yymm = ds.yymm || pvYYMM(v.date), k = code + '|' + yymm;
+    if (v.off) { v.doc = ''; return; } if (e.no) { v.doc = e.no; return; }
+    const nx = ds.start != null ? ds.start : pvCfg().next[v.series + '|' + yymm]; if (nx == null && cnt[k] == null) { v.doc = ''; return; }
+    cnt[k] = cnt[k] == null ? +nx : cnt[k] + 1; v.doc = `${code}${pad(cnt[k])}/${yymm}`;
+  });
+  return out.concat(extra);
+}
+
+/* ---------- Import JV: collection per sales month ---------- */
+function qwJvs(C) {
+  const D = qwDays(), out = [], mon = {};
+  D.qr.filter(x => x.s).forEach(x => { const m = pvMk(x.date), o = mon['Q' + m] = mon['Q' + m] || { t: 'CQR', grp: 'QRNSS', m, days: [], sales: 0, mdr: 0, net: 0 }; o.days.push(x.date); o.sales += x.s.salesC - x.s.refundC; o.mdr += x.s.mdrC - x.s.backC + x.s.sstC; o.net += x.s.netC; });
+  // WavPay rounds the fee on the day total (13/11: rows net 563.10, bank 563.09): once the bank is in, fee = gross − bank so the temp account clears to the sen
+  D.wp.filter(x => x.o).forEach(x => { const m = pvMk(x.date), o = mon['W' + m] = mon['W' + m] || { t: 'CWP', grp: 'WAVPAY', m, days: [], sales: 0, mdr: 0, net: 0 }, net = x.bank != null ? x.bank : x.o.net; o.days.push(x.date); o.sales += x.o.g; o.mdr += x.o.g - net; o.net += net; });
+  Object.values(mon).sort((a, b) => a.m - b.m || (a.t < b.t ? -1 : 1)).forEach(o => {
+    const P = pvP(o.grp), nm = o.t === 'CQR' ? 'QR NSS' : 'WAVPAY', ds = o.days.sort((a, b) => dKey(a) - dKey(b)), r = rangeText(ds[0], ds[ds.length - 1]), desc = `SALES [${r}] - COLLECTION ${nm}`;
+    const L = [{ acc: P.acc, accD: P.accD, desc: `SALES [${r}] - ${nm}`, amtC: -o.sales, proj: P.proj, k: 'sales', hw: o.grp }];
+    if (o.mdr) L.push({ acc: C.mcAcc, accD: C.mcAccD, desc: `${o.t === 'CQR' ? 'MDR' : 'FEE'} [${r}] - ${nm}`, amtC: o.mdr, proj: P.proj, k: 'mc', hw: o.grp });
+    L.push({ acc: P.temp, accD: P.tempD, desc, amtC: o.net, proj: P.proj, k: 'net', hw: o.grp });
+    const warn = ['No posted ' + nm + ' journal seen yet — same rule as the Prolintas / Mersing collection (JV-015, JV-021); check one before importing'];
+    if (!P.acc || !P.temp) warn.push(`Set the sales and temporary control accounts of ${P.label} in Cash Book codes`);
+    out.push({ key: `jvcol|${o.t}|${o.m}`, t: o.t, grp: o.grp, P, date: jvEom(o.m), r, desc, lines: L, why: `${ds.length} sales day(s) — ${nm === 'QR NSS' ? 'RevPay statements' : 'WavPay transactions'}`, file: '', warn, col: true, colHws: [], colMc: {}, colAuto: [], mcMissing: false, net: o.net });
+  });
+  return out;
+}
+
+/* ---------- downloads ---------- */
+async function qwZipOut(name, files) {
+  if (files.length === 1) { saveBlobRaw(files[0][0].split('/').pop(), files[0][1]); return; }
+  const z = new JSZip(); files.forEach(([p, b]) => z.file(p, b)); saveBlobRaw(name, await z.generateAsync({ type: 'blob', compression: 'DEFLATE' }));
+}
+const qwFrom = () => anyDate(QW.from) || null;
+async function qwDlPdf() {
+  const f = qwFrom(), list = Object.values(QW.qr).filter(x => !f || dKey(x.date) >= dKey(f)).sort((a, b) => dKey(a.date) - dKey(b.date));
+  if (!list.length) { toast('No RevPay PDF loaded' + (f ? ' from ' + dmyStr(f) : ''), 'bad'); return; }
+  await qwZipOut(`QR NSS KTMB PDF ${qwYYMM(list[0].date)}.zip`, list.map(x => [`${qwYYMM(x.date)}/${qwPdfName(x.date)}`, new Blob([x.buf], { type: 'application/pdf' })]));
+  toast(`${list.length} QR NSS PDF${list.length > 1 ? 's' : ''} renamed`);
+}
+async function qwDlWp() {
+  const f = qwFrom(), D = qwDays().wp.filter(x => x.o && (!f || dKey(x.date) >= dKey(f)));
+  if (!D.length) { toast('No WavPay transactions loaded' + (f ? ' from ' + dmyStr(f) : ''), 'bad'); return; }
+  await busy(`Building ${D.length} WavPay daily report(s)…`, async () => {
+    const files = []; for (const x of D) { files.push([`${qwYYMM(x.date)}/${qwWpName(x.date)}`, await qwWpReport(x.date, x.o.list)]); await tick(); }
+    await qwZipOut(`SETTLEMENT REPORT WAVEPAY ${qwYYMM(D[0].date)}${pad(D[0].date.d)}-${qwYYMM(D[D.length - 1].date)}${pad(D[D.length - 1].date.d)}.zip`, files);
+  });
+  toast(`${D.length} WavPay daily report(s)`);
+}
+// QR NSS KTMB MASTER SUMMARY: month sheet key-in cells · TXN DATA · BANK DATA
+async function qwMasterQr() {
+  const Z = await qwBook(QW.mQr.buf), D = qwDays(), edits = [], notes = [], diffs = [];
+  const ts = qwSheet(Z, /^TXN DATA$/), bs = qwSheet(Z, /^BANK DATA$/);
+  // TXN DATA: new RevPay transaction numbers only, after the last filled row
+  { const R = qwRows(await Z.z.file(ts.path).async('string')), have = new Set(); let last = 5;
+    R.rows.forEach(r => { const c = qwCellsOf(r.xml), d = c.find(x => x.ref === 'D'), b = c.find(x => x.ref === 'B'); const v = d && qwVal(d.xml, Z.ss); if (v != null && v !== '') { have.add(String(v)); } if (r.r > 5 && b && qwVal(b.xml, Z.ss) != null) last = Math.max(last, r.r); });
+    const M = new Map(); let n = 0;
+    Object.values(QW.qr).sort((a, b) => dKey(a.date) - dKey(b.date)).forEach(x => x.txns.forEach(t => { if (have.has(t.no)) return; const r = ++last; n++;
+      M.set(r, { B: qwSerial(x.date), C: t.tid, D: t.no, E: t.wallet, F: t.amtC / 100, G: t.mdrPct, H: (t.amtC < 0 ? -t.discC : t.discC) / 100, I: t.sstC / 100, L: t.refOf }); }));
+    if (last > 2005) notes.push(`TXN DATA has room up to row 2005 — ${last - 2005} row(s) went below it, extend the formulas`);
+    diffs.push(...qwWrite(R, M, { ss: Z.ss })); edits.push([ts.path, qwJoin(R)]); notes.push(`TXN DATA +${n}`); }
+  { const R = qwRows(await Z.z.file(bs.path).async('string')), have = new Set(); let last = 5;
+    R.rows.forEach(r => { const b = qwCellsOf(r.xml).find(x => x.ref === 'B'), v = b && qwVal(b.xml, Z.ss); if (r.r > 5 && v) { have.add(String(v)); last = Math.max(last, r.r); } });
+    const M = new Map(); let n = 0;
+    Object.values(QW.bank).filter(b => b.kind === 'QR' && !have.has(b.ref)).sort((a, b) => dKey(a.sales) - dKey(b.sales)).forEach(b => { const r = ++last; n++; M.set(r, { B: b.ref, C: qwSerial(b.date), D: b.time, E: b.amtC / 100, F: b.from }); });
+    diffs.push(...qwWrite(R, M, { ss: Z.ss })); edits.push([bs.path, qwJoin(R)]); notes.push(`BANK DATA +${n}`); }
+  // month sheets: one row per day (row 6 + day), key-in columns only
+  const byM = {}; D.qr.forEach(x => { if (!x.s && x.tct == null) return; (byM[pvMk(x.date)] = byM[pvMk(x.date)] || []).push(x); });
+  Object.values(QW.tct).forEach(t => { const m = pvMk(t.date); if (!byM[m] || byM[m].some(x => dKey(x.date) === dKey(t.date))) return; if (t.qrE == null && t.qrK == null) return; byM[m].push({ date: t.date, tE: t.qrE, tK: t.qrK }); });
+  for (const [m, list] of Object.entries(byM)) {
+    const sn = `${qwMon[m % 100 - 1]} ${Math.floor(m / 100)}`, sh = qwSheet(Z, new RegExp('^' + sn + '$')); if (!sh) { notes.push(`sheet "${sn}" not found — add the month sheet`); continue; }
+    const R = qwRows(await Z.z.file(sh.path).async('string')), M = new Map();
+    list.forEach(x => { const o = { A: qwSerial(x.date) }; if (x.s) Object.assign(o, { B: x.s.n, C: x.s.salesC / 100, D: x.s.refundC ? x.s.refundC / 100 : null, E: x.s.mdrC / 100, F: x.s.backC ? x.s.backC / 100 : null, G: x.s.sstC / 100 });
+      if (x.tE != null) o.O = x.tE / 100; if (x.tK != null) o.P = x.tK / 100; M.set(6 + x.date.d, o); });
+    diffs.push(...qwWrite(R, M, { ss: Z.ss }).map(d => ({ ...d, sheet: sn }))); edits.push([sh.path, qwJoin(R)]); notes.push(`${sn}: ${list.length} day(s)`);
+  }
+  saveBlobRaw(QW.mQr.name, await qwSave(Z, edits));
+  qwReport('QR NSS KTMB MASTER SUMMARY', notes, diffs);
+}
+// WAVEPAY SUMMARY: TXN_DATA (A report date + the 20 CSV columns) · BANK_CREDITS (the 29 statement columns) · COMPARISON DAILY B/C (TCT Wavpay)
+async function qwMasterWp() {
+  const Z = await qwBook(QW.mWp.buf), D = qwDays(), edits = [], notes = [], diffs = []; let lim = 0;
+  const ts = qwSheet(Z, /^TXN_DATA/), bs = qwSheet(Z, /^BANK_CREDITS/), cs = qwSheet(Z, /^COMPARISON DAILY$/);
+  const numy = v => /^-?\d+(\.\d+)?$/.test(v) && v.length < 16 ? +v : v;
+  { const R = qwRows(await Z.z.file(ts.path).async('string')), have = new Set(); let last = 1;
+    R.rows.forEach(r => { if (r.r < 2) return; const c = qwCellsOf(r.xml), d = c.find(x => x.ref === 'D'), v = d && qwVal(d.xml, Z.ss); if (v != null && v !== '') { have.add(String(v)); last = Math.max(last, r.r); } });
+    const M = new Map(); let n = 0;
+    Object.values(QW.wp).filter(t => !have.has(t.refNo)).sort((a, b) => a.ts < b.ts ? -1 : 1).forEach(t => { const r = ++last, o = { A: qwSerial(t.rep) }; n++;
+      t.raw.forEach((v, i) => { const col = qwColL(2 + i); o[col] = i === 2 || i === 3 || i === 1 ? v : numy(v); }); M.set(r, o); });
+    diffs.push(...qwWrite(R, M, { ss: Z.ss }));
+    // past row 12001: the rows get the V:Y formulas of row 2, and every range …$12001 in the workbook grows (2,000 rows to spare)
+    if (last > 12001) { lim = Math.ceil((last + 2000) / 1000) * 1000 + 1; const tf = {}, r2 = R.rows.find(x => x.r === 2);
+      qwCellsOf(r2 ? r2.xml : '').forEach(c => { const f = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(c.xml); if (/^[VWXY]$/.test(c.ref) && f) tf[c.ref] = { f: f[1], arr: /t="array"/.test(c.xml) }; });
+      const st = {}; qwCellsOf((R.rows.find(x => x.r === 12001) || { xml: '' }).xml).forEach(c => { st[c.ref] = (/\bs="(\d+)"/.exec(c.xml) || [])[1]; });
+      R.rows.forEach(row => { if (row.r <= 12001 || !M.has(row.r)) return; const r = row.r, add = Object.entries(tf).map(([col, t]) => { const f = t.f.replace(/(^|[^$A-Z])([A-Z]{1,3})2(?!\d)/g, `$1$2${r}`); return `<c r="${col}${r}"${st[col] ? ` s="${st[col]}"` : ''} t="str"><f${t.arr ? ` t="array" ref="${col}${r}"` : ''}>${f}</f></c>`; }).join('');
+        row.xml = row.xml.replace('</row>', add + '</row>'); });
+      notes.push(`TXN_DATA now runs to row ${last} — formulas copied and ranges extended to row ${lim}`); }
+    edits.push([ts.path, qwJoin(R)]); notes.push(`TXN_DATA +${n}`); }
+  { const R = qwRows(await Z.z.file(bs.path).async('string')), have = new Set(); let last = 1;
+    R.rows.forEach(r => { if (r.r < 2) return; const p = qwCellsOf(r.xml).find(x => x.ref === 'P'), v = p && qwVal(p.xml, Z.ss); if (v != null && v !== '') { have.add(String(v)); last = Math.max(last, r.r); } });
+    const M = new Map(); let n = 0;
+    Object.values(QW.bank).filter(b => b.kind === 'WP' && !have.has(b.ref)).sort((a, b) => dKey(a.date) - dKey(b.date)).forEach(b => { const r = ++last, o = {}; n++;
+      b.raw.slice(0, 29).forEach((v, i) => { const s = String(v), x = s.replace(/,/g, ''); o[qwColL(1 + i)] = [0, 6, 7, 8, 9, 16, 17, 20, 22].includes(i) && /^-?\d+(\.\d+)?$/.test(x) ? +x : s; }); M.set(r, o); });
+    if (last > 201) notes.push(`BANK_CREDITS formulas reach row 201 — ${last - 201} row(s) went below, extend columns AE:AH`);
+    diffs.push(...qwWrite(R, M, { ss: Z.ss })); edits.push([bs.path, qwJoin(R)]); notes.push(`BANK_CREDITS +${n}`); }
+  if (cs) { const R = qwRows(await Z.z.file(cs.path).async('string')), start = {};
+    R.rows.forEach(r => { const a = qwCellsOf(r.xml).find(x => x.ref === 'A'); if (!a || /<f[\s>]/.test(a.xml)) return; const v = qwVal(a.xml, Z.ss); if (typeof v === 'number' && v > 40000) { const d = fromJsDate(new Date((v - 25569) * 864e5)); if (d.d === 1) start[pvMk(d)] = r.r; } });
+    const M = new Map(); let n = 0;
+    Object.values(QW.tct).forEach(t => { const s = start[pvMk(t.date)]; if (!s || (t.wpE == null && t.wpK == null)) return; M.set(s + t.date.d, { B: t.wpE != null ? t.wpE / 100 : null, C: t.wpK != null ? t.wpK / 100 : null }); n++; });
+    diffs.push(...qwWrite(R, M, { ss: Z.ss }).map(d => ({ ...d, sheet: 'COMPARISON DAILY' }))); edits.push([cs.path, qwJoin(R)]); notes.push(`COMPARISON DAILY TCT: ${n} day(s)`); }
+  if (lim) { const grow = x => x.replace(/(:\$[A-Z]{1,3}\$)12001\b/g, `$1${lim}`), done = new Map(edits);
+    for (const sh of Z.sheets) { const f = Z.z.file(sh.path); if (!f) continue; done.set(sh.path, grow(done.has(sh.path) ? done.get(sh.path) : await f.async('string'))); }
+    edits.length = 0; done.forEach((x, k) => edits.push([k, x])); Z.z.file('xl/workbook.xml', grow(await Z.z.file('xl/workbook.xml').async('string'))); }
+  saveBlobRaw(QW.mWp.name, await qwSave(Z, edits));
+  qwReport('WAVEPAY SUMMARY', notes, diffs);
+}
+function qwReport(nm, notes, diffs) {
+  QW.last = { nm, notes, diffs };
+  toast(`${nm} updated · ${notes.join(' · ')}${diffs.length ? ` · ${diffs.length} cell(s) already had another value — kept, see the list` : ''}`, diffs.length ? 'warn' : 'ok');
+  renderAll();
+}
+
+/* ---------- screen ---------- */
+EXT.render.W = function renderW() {
+  const D = qwDays(), m = c => c == null ? '' : fmtC(c), sc = s => s === 'MATCHED' ? 'ok' : s === 'PENDING' ? 'muted' : s ? 'neg' : '';
+  const dif = (a, b) => a == null || b == null ? '' : `<span class="${a === b ? 'ok' : 'neg'}">${a === b ? '✓' : fmtC(a - b)}</span>`;
+  const qPend = D.qr.filter(x => x.s && x.bank == null).reduce((a, x) => a + x.s.netC, 0), wPend = D.wp.filter(x => x.o && x.bank == null).reduce((a, x) => a + x.o.net, 0);
+  const qChk = D.qr.filter(x => x.s && x.bank != null && x.bank !== x.s.netC).length + D.qr.filter(x => x.s && x.tct != null && x.tct !== x.s.salesC).length;
+  let h = `<section class="card"><h3>QR NSS · WavPay</h3><p class="hint">Drop: RevPay daily PDFs (<code>ST01MER…pdf</code>) · WavPay CSV export · Maybank CSV statement (collection account) · <b>KTMB TCT to NSS 2026.xlsx</b> · and, to update them, <b>QR NSS KTMB MASTER SUMMARY 2026.xlsx</b> / <b>WAVEPAY SUMMARY.xlsx</b>.</p>
+  <div class="stats">${stat('QR days', D.qr.filter(x => x.s).length)}${stat('QR net', m(D.qr.reduce((a, x) => a + (x.s ? x.s.netC : 0), 0)), 'hl')}${stat('QR pending bank', m(qPend))}${stat('WavPay days', D.wp.filter(x => x.o).length)}${stat('WavPay net', m(D.wp.reduce((a, x) => a + (x.o ? x.o.net : 0), 0)), 'hl')}${stat('WavPay pending bank', m(wPend))}${stat('QR to check', qChk, qChk ? 'bad' : '')}</div>
+  <div class="actions"><label class="muted">From <input class="in" data-act="qwfrom" value="${esc(QW.from)}" placeholder="dd/mm/yyyy" size="11"></label>
+  <button class="btn pri" data-act="qwpdf" title="yymm QR NSS KTMB - dd.mm.yyyy.pdf, one folder per month">⬇ QR PDFs (your file names)</button>
+  <button class="btn pri" data-act="qwwp" title="SETTLEMENT REPORT WAVEPAY yymmdd.xlsx, one per day">⬇ WavPay daily reports</button>
+  <button class="btn" data-act="qwmq" ${QW.mQr ? '' : 'disabled title="Drop QR NSS KTMB MASTER SUMMARY 2026.xlsx"'}>⬇ Update QR NSS MASTER SUMMARY</button>
+  <button class="btn" data-act="qwmw" ${QW.mWp ? '' : 'disabled title="Drop WAVEPAY SUMMARY.xlsx"'}>⬇ Update WAVEPAY SUMMARY</button></div>
+  <p class="hint">Updating a summary adds only what is not there yet (new transactions, bank credits, days, TCT) and keeps every formula and your own entries. Import Cashbook (OR) and Import JV (collection) → <b>QR NSS · WavPay</b> in their lists.</p></section>`;
+  if (QW.last) h += `<section class="card"><h3>${esc(QW.last.nm)} — last update</h3><p>${QW.last.notes.map(esc).join(' · ')}</p>${QW.last.diffs.length ? `<table class="t dense"><tr><th>Sheet</th><th>Cell</th><th class="r">In the file (kept)</th><th class="r">From the sources</th></tr>${QW.last.diffs.slice(0, 60).map(d => `<tr><td>${esc(d.sheet || '')}</td><td>${d.col}${d.r}</td><td class="r">${esc(String(d.was))}</td><td class="r neg">${esc(String(d.now))}</td></tr>`).join('')}</table>` : '<p class="ok">No cell had another value.</p>'}</section>`;
+  if (!D.qr.length && !D.wp.length) { panel().innerHTML = h + empty('Nothing loaded yet', 'Drop the RevPay PDFs, the WavPay CSV export and the Maybank statement — the days are matched to the bank and to the KTMB TCT file by themselves.'); return; }
+  if (D.qr.length) h += `<section class="card"><h3>QR NSS (RevPay DuitNow QR) — per sales day</h3><div class="scroll"><table class="t dense"><tr><th>Date</th><th class="r">Txn</th><th class="r">Sales</th><th class="r">Refund</th><th class="r">MDR</th><th class="r">MDR back</th><th class="r">Net</th><th>Bank ref</th><th>Bank date</th><th class="r">Bank</th><th>Status</th><th class="r">TCT ETS</th><th class="r">TCT Komuter</th><th class="r">Sales − TCT</th></tr>
+    ${D.qr.map(x => { const s = x.s, st = qwSt(s && s.netC, x.bank); return `<tr><td>${dmyStr(x.date)}</td><td class="r">${s ? s.n : ''}</td><td class="r">${s ? m(s.salesC) : ''}</td><td class="r">${s && s.refundC ? m(s.refundC) : ''}</td><td class="r">${s ? m(s.mdrC) : ''}</td><td class="r">${s && s.backC ? m(s.backC) : ''}</td><td class="r"><b>${s ? m(s.netC) : ''}</b></td><td class="muted">${esc(x.ref)}</td><td>${x.bdate ? dmyStr(x.bdate) : ''}</td><td class="r">${m(x.bank)}</td><td class="${sc(st)}">${st}${st === 'CHECK' ? ' ' + fmtC(x.bank - s.netC) : ''}</td><td class="r">${m(x.tE)}</td><td class="r">${m(x.tK)}</td><td class="r">${s ? dif(s.salesC, x.tct) : ''}</td></tr>`; }).join('')}</table></div>
+    ${D.qr.filter(x => x.x && x.x.warn.length).map(x => `<span class="pill warnp">${dmyStr(x.date)}: ${esc(x.x.warn.join(' · '))}</span>`).join(' ')}</section>`;
+  if (D.wp.length) h += `<section class="card"><h3>WavPay — per report day (bank credit settles the day before its ref date)</h3><div class="scroll"><table class="t dense"><tr><th>Report day</th><th class="r">Txn</th><th class="r">Gross</th><th class="r">Fee</th><th class="r">Net</th><th>Bank date</th><th class="r">Bank</th><th>Status</th><th class="r">TCT ETS</th><th class="r">TCT Komuter</th><th class="r">KTM sales (MYT day) − TCT</th><th class="r">Non-KTM / test</th></tr>
+    ${D.wp.map(x => { const o = x.o, st = qwSt(o && o.net, x.bank); return `<tr><td>${dmyStr(x.date)}</td><td class="r">${o ? o.n : ''}</td><td class="r">${o ? m(o.g) : ''}</td><td class="r">${o && o.f ? m(o.f) : ''}</td><td class="r"><b>${o ? m(o.net) : ''}</b></td><td>${x.bdate ? dmyStr(x.bdate) : ''}</td><td class="r">${m(x.bank)}</td><td class="${sc(st)}">${st}${st === 'CHECK' ? ' ' + fmtC(x.bank - o.net) : ''}</td><td class="r">${m(x.tE)}</td><td class="r">${m(x.tK)}</td><td class="r">${dif(x.myt || null, x.tct)}</td><td class="r">${o && o.g - o.ktm ? m(o.g - o.ktm) : ''}</td></tr>`; }).join('')}</table></div>
+    <p class="hint">WavPay days follow the export clock (your daily reports). KTMB TCT counts by Malaysian time, so it is compared with the KTM transactions of the same Malaysian day (the GHPKTM time stamp).</p></section>`;
+  panel().innerHTML = h;
+};
+if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]'); if (!b || b.disabled) return; const a = b.dataset.act;
+    if (a === 'qwpdf') await qwDlPdf(); else if (a === 'qwwp') await qwDlWp();
+    else if (a === 'qwmq') await busy('Updating QR NSS MASTER SUMMARY…', qwMasterQr); else if (a === 'qwmw') await busy('Updating WAVEPAY SUMMARY…', qwMasterWp);
+  });
+  document.addEventListener('change', e => { if (e.target.dataset.act !== 'qwfrom') return; const v = e.target.value.trim(); if (v && !anyDate(v)) { toast('From: dd/mm/yyyy', 'bad'); return; } QW.from = v; });
+}
 
 
 /* ===== ext: review.js ===== */
@@ -7395,7 +7821,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v84';
+const SE_VER = 'v85';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -7504,17 +7930,17 @@ document.addEventListener('change', async e => {
     ['home', '', [{ k: 'H', name: 'Overview', sub: 'Today at a glance' }]],
     ['set', 'Settlement Project', [
       ...terms().map(t => ({ k: 'A', term: t, name: termName(t) || t, sub: 'Daily Settlement · Sales Report · Invoice Summary' })),
-      ...['B', 'C', 'K', 'T', 'M', 'X'].filter(has).map(k => ({ k, name: k === 'C' ? ((typeof ferryProj === 'function' && ferryProj() || {}).name || 'Ferry') : tabName(k), sub: tabSub(k) }))]],
+      ...['B', 'C', 'K', 'T', 'W', 'M', 'X'].filter(has).map(k => ({ k, name: k === 'C' ? ((typeof ferryProj === 'function' && ferryProj() || {}).name || 'Ferry') : tabName(k), sub: tabSub(k) }))]],
     ['cb', 'Import Cashbook', has('V') ? [
       { k: 'V', pv: 'ALL', name: 'All payment vouchers', sub: 'AutoCount Import CashBook · every project' },
       { k: 'V', pv: 'KT', name: 'Kuala Terengganu', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'MS', name: 'Melaka Sentral', sub: 'PV · MSM2TPV', s: 1 },
       { k: 'V', pv: 'PRO', name: 'Prolintas (SILK · LKSA)', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'KLIA', name: 'KLIA TQMS', sub: 'PV · M3TPV', s: 1 },
-      { k: 'V', pv: 'FERRY', name: 'Ferry', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'TBS', name: 'TBS', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'KTM', name: 'KTM', sub: 'PV · MPV · RCgen', s: 1 }] : []],
+      { k: 'V', pv: 'FERRY', name: 'Ferry', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'TBS', name: 'TBS', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'KTM', name: 'KTM', sub: 'PV · MPV · RCgen', s: 1 }, { k: 'V', pv: 'QRWP', name: 'QR NSS · WavPay', sub: 'OR · one per bank credit', s: 1 }] : []],
     ['jv', 'Import JV', has('J') ? [
       { k: 'J', jv: 'ALL', name: 'All journal entries', sub: 'AutoCount Journal Entry · month-end · collection' },
       { k: 'J', jv: 'KT', name: 'Kuala Terengganu', sub: 'JV · month-end', s: 1 }, { k: 'J', jv: 'MS', name: 'Melaka Sentral', sub: 'JV · month-end', s: 1 },
       { k: 'J', jv: 'PRO', name: 'Prolintas (SILK · LKSA)', sub: 'JV · month-end · collection', s: 1 }, { k: 'J', jv: 'FERRY', name: 'Ferry', sub: 'JV · month-end · collection · no-pay days', s: 1 },
-      { k: 'J', jv: 'KLIA', name: 'KLIA TQMS', sub: 'JV · month-end', s: 1 }] : []],
+      { k: 'J', jv: 'KLIA', name: 'KLIA TQMS', sub: 'JV · month-end', s: 1 }, { k: 'J', jv: 'QRWP', name: 'QR NSS · WavPay', sub: 'JV · collection (sales · MDR · net)', s: 1 }] : []],
     ['mail', 'Email', [
       ...(has('E') ? [{ k: 'E', et: 'KT', name: 'Kuala Terengganu', sub: 'Daily settlement to operators' }, { k: 'E', et: 'MS', name: 'Melaka Sentral', sub: 'Daily settlement to operators' }] : []),
       { k: 'Q', mail: 'OPPAY', name: 'Operator Payment KT', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'OPPAYMS', name: 'Operator Payment MS', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'PRO', name: 'Prolintas', sub: 'LKSA · SILK settlement' },
@@ -7611,12 +8037,15 @@ document.addEventListener('change', async e => {
     const files = (S.files || []).filter(f => f.ok);
     const projects = [
       ...terms().map(t => ({ name: termName(t) || t, sel: `[data-v="A"][data-term="${t}"]`, n: files.filter(f => f.module === 'A' && (!f.term || f.term === t)).length })),
-      ...['B', 'C', 'K', 'T', 'M', 'X'].filter(k => TABS.some(t => t[0] === k)).map(k => ({ name: k === 'C' ? (safe(() => ferryProj().name, '') || 'Ferry') : (TABS.find(t => t[0] === k) || [])[1], sel: `[data-v="${k}"]`, n: files.filter(f => f.module === k).length }))
+      ...['B', 'C', 'K', 'T', 'W', 'M', 'X'].filter(k => TABS.some(t => t[0] === k)).map(k => ({ name: k === 'C' ? (safe(() => ferryProj().name, '') || 'Ferry') : (TABS.find(t => t[0] === k) || [])[1], sel: `[data-v="${k}"]`, n: files.filter(f => f.module === k).length }))
     ];
     const pv = safe(() => pvList().filter(v => !v.off), []);
     const mails = safe(() => Object.keys(ML_TPL0).flatMap(id => mlEmails(id).filter(e => e.att.length).map(e => ({ ...e, page: Object.keys(ML_PAGES).find(p => ML_PAGES[p].includes(id)) }))), []);
     const people = safe(() => mlCfg().people, []);
     const todo = [];
+    // QR NSS · WavPay: days where the bank or KTMB TCT does not agree with the statement
+    const qw = safe(() => { const D = qwDays(); return D.qr.filter(x => x.s && ((x.bank != null && x.bank !== x.s.netC) || (x.tct != null && x.tct !== x.s.salesC))).map(x => 'QR ' + dmyStr(x.date)).concat(D.wp.filter(x => x.o && x.bank != null && x.bank !== x.o.net).map(x => 'WavPay ' + dmyStr(x.date))); }, []);
+    if (qw.length) todo.push({ t: `QR NSS · WavPay: ${qw.length} day${qw.length > 1 ? 's' : ''} to check (bank or TCT differs)`, sub: qw.slice(0, 4).join(', ') + (qw.length > 4 ? '…' : ''), sel: '[data-v="W"]', lvl: 'warn' });
     const vBad = pv.filter(v => !v.ok), vNoDoc = pv.filter(v => !v.doc), vNoAcc = pv.filter(v => v.lines.some(l => !l.acc) || !v.payee);
     if (vBad.length) todo.push({ t: `${vBad.length} payment voucher${vBad.length > 1 ? 's do' : ' does'} not match the settlement total`, sub: vBad.map(v => v.P.label).join(', '), sel: '[data-v="V"][data-pv="ALL"]', lvl: 'bad' });
     if (vNoAcc.length) todo.push({ t: `Account code or payee missing on ${vNoAcc.length} voucher${vNoAcc.length > 1 ? 's' : ''}`, sub: [...new Set(vNoAcc.map(v => v.P.label))].join(', '), sel: '[data-v="V"][data-pv="SET"]', lvl: 'bad' });
