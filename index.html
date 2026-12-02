@@ -6019,9 +6019,8 @@ document.addEventListener('change', async e => {
    Posting — no posted QR NSS / WavPay voucher seen yet, so the sales and temporary accounts are blank until set in Cash Book codes:
    - Import Cashbook: one OR per bank credit, CR the temporary control account
    - Import JV, collection per sales month: CR sales (sales − refund) · DR 733-0000 MDR / fee · DR temp net (rule of JV-015 / JV-021) */
-const QW = { qr: {}, wp: {}, bank: {}, tct: {}, mQr: null, mWp: null, from: '' };
+const QW = { qr: {}, wp: {}, bank: {}, tct: {}, mQr: null, mWp: null, from: '', to: '' };
 const QW_QRREF = /^DNQR(\d{4})(\d{2})(\d{2})576432$/;
-{ const i = TABS.findIndex(t => t[0] === 'T'); TABS.splice(i < 0 ? TABS.length : i + 1, 0, ['W', 'QR NSS · WavPay', 'KTMB counter QR · WavPay app']); }
 
 const qwYmd = s => { const m = /^(\d{4})(\d{2})(\d{2})/.exec(s); return m ? { y: +m[1], m: +m[2], d: +m[3] } : null; };
 const qwYYMM = o => `${String(o.y).slice(2)}${pad(o.m)}`;
@@ -6172,17 +6171,17 @@ async function qwReadTct(Z) {
 
 /* ---------- ingest (runs before the other readers; only these files are taken) ---------- */
 async function qwIngest(file) {
-  const buf = await file.arrayBuffer(), u = new Uint8Array(buf.slice(0, 4)), chip = { name: file.name, kind: '?', note: '', ok: false, module: 'W' };
+  const buf = await file.arrayBuffer(), u = new Uint8Array(buf.slice(0, 4)), chip = { name: file.name, kind: '?', note: '', ok: false, module: 'O' };
   if (u[0] === 0x25 && u[1] === 0x50) {
     let r = null; try { r = await qwReadQr(buf); } catch (e) { console.error(e); } if (!r) return null;
-    QW.qr[dKey(r.date)] = { ...r, file: file.name, buf };
+    QW.qr[dKey(r.date)] = { ...r, file: file.name, buf }; QW.co = 'QR';
     const s = qwQrSum(r.txns);
     return Object.assign(chip, { ok: true, kind: 'QR NSS · RevPay statement', date: dmyStr(r.date), note: `${s.n} txn · sales ${fmtC(s.salesC)}${s.refundC ? ` · refund ${fmtC(s.refundC)}` : ''} · net ${fmtC(s.netC)} → ${qwPdfName(r.date)}${r.warn.length ? ' · ' + r.warn.join(' · ') : ''}` });
   }
   if (u[0] === 0x50 && u[1] === 0x4b) {
     const Z = await pvZip(buf); if (!Z) return null; const names = Z.sheets.map(s => s.name.trim());
-    if (names.includes('TXN DATA') && names.includes('BANK DATA') && names.some(n => /^[A-Z]{3} \d{4}$/.test(n))) { QW.mQr = { name: file.name, buf }; return Object.assign(chip, { ok: true, kind: 'QR NSS KTMB MASTER SUMMARY', note: 'Will be updated with the new days — ⬇ in QR NSS · WavPay' }); }
-    if (names.some(n => /^TXN_DATA/.test(n)) && names.some(n => /^BANK_CREDITS/.test(n))) { QW.mWp = { name: file.name, buf }; return Object.assign(chip, { ok: true, kind: 'WAVEPAY SUMMARY', note: 'Will be updated with the new transactions and bank credits — ⬇ in QR NSS · WavPay' }); }
+    if (names.includes('TXN DATA') && names.includes('BANK DATA') && names.some(n => /^[A-Z]{3} \d{4}$/.test(n))) { QW.mQr = { name: file.name, buf }; QW.co = 'QR'; return Object.assign(chip, { ok: true, kind: 'QR NSS KTMB MASTER SUMMARY', note: 'Will be updated with the new days — ⬇ in QR NSS · WavPay' }); }
+    if (names.some(n => /^TXN_DATA/.test(n)) && names.some(n => /^BANK_CREDITS/.test(n))) { QW.mWp = { name: file.name, buf }; QW.co = 'WP'; return Object.assign(chip, { ok: true, kind: 'WAVEPAY SUMMARY', note: 'Will be updated with the new transactions and bank credits — ⬇ in QR NSS · WavPay' }); }
     if (names.some(n => /^Summary \d{4}\s*$/.test(n)) && (names.includes('QR NSS Reconciliation') || /TCT/i.test(file.name))) {
       Z.ss = await qwSS(Z.z); const t = await qwReadTct(Z); if (!t) return null;
       Object.assign(QW.tct, t); const ks = Object.values(t).sort((a, b) => dKey(a.date) - dKey(b.date));
@@ -6247,16 +6246,18 @@ async function qwZipOut(name, files) {
   if (files.length === 1) { saveBlobRaw(files[0][0].split('/').pop(), files[0][1]); return; }
   const z = new JSZip(); files.forEach(([p, b]) => z.file(p, b)); saveBlobRaw(name, await z.generateAsync({ type: 'blob', compression: 'DEFLATE' }));
 }
-const qwFrom = () => anyDate(QW.from) || null;
+// date range chosen on the Collection page (empty = everything loaded): used by every download there
+const qwIn = d => { const f = anyDate(QW.from), t = anyDate(QW.to), k = dKey(d); return (!f || k >= dKey(f)) && (!t || k <= dKey(t)); };
+const qwRng = () => QW.from || QW.to ? ` (${QW.from || '…'} – ${QW.to || '…'})` : '';
 async function qwDlPdf() {
-  const f = qwFrom(), list = Object.values(QW.qr).filter(x => !f || dKey(x.date) >= dKey(f)).sort((a, b) => dKey(a.date) - dKey(b.date));
-  if (!list.length) { toast('No RevPay PDF loaded' + (f ? ' from ' + dmyStr(f) : ''), 'bad'); return; }
+  const list = Object.values(QW.qr).filter(x => qwIn(x.date)).sort((a, b) => dKey(a.date) - dKey(b.date));
+  if (!list.length) { toast('No RevPay PDF loaded' + qwRng(), 'bad'); return; }
   await qwZipOut(`QR NSS KTMB PDF ${qwYYMM(list[0].date)}.zip`, list.map(x => [`${qwYYMM(x.date)}/${qwPdfName(x.date)}`, new Blob([x.buf], { type: 'application/pdf' })]));
   toast(`${list.length} QR NSS PDF${list.length > 1 ? 's' : ''} renamed`);
 }
 async function qwDlWp() {
-  const f = qwFrom(), D = qwDays().wp.filter(x => x.o && (!f || dKey(x.date) >= dKey(f)));
-  if (!D.length) { toast('No WavPay transactions loaded' + (f ? ' from ' + dmyStr(f) : ''), 'bad'); return; }
+  const D = qwDays().wp.filter(x => x.o && qwIn(x.date));
+  if (!D.length) { toast('No WavPay transactions loaded' + qwRng(), 'bad'); return; }
   await busy(`Building ${D.length} WavPay daily report(s)…`, async () => {
     const files = []; for (const x of D) { files.push([`${qwYYMM(x.date)}/${qwWpName(x.date)}`, await qwWpReport(x.date, x.o.list)]); await tick(); }
     await qwZipOut(`SETTLEMENT REPORT WAVEPAY ${qwYYMM(D[0].date)}${pad(D[0].date.d)}-${qwYYMM(D[D.length - 1].date)}${pad(D[D.length - 1].date.d)}.zip`, files);
@@ -6271,18 +6272,18 @@ async function qwMasterQr() {
   { const R = qwRows(await Z.z.file(ts.path).async('string')), have = new Set(); let last = 5;
     R.rows.forEach(r => { const c = qwCellsOf(r.xml), d = c.find(x => x.ref === 'D'), b = c.find(x => x.ref === 'B'); const v = d && qwVal(d.xml, Z.ss); if (v != null && v !== '') { have.add(String(v)); } if (r.r > 5 && b && qwVal(b.xml, Z.ss) != null) last = Math.max(last, r.r); });
     const M = new Map(); let n = 0;
-    Object.values(QW.qr).sort((a, b) => dKey(a.date) - dKey(b.date)).forEach(x => x.txns.forEach(t => { if (have.has(t.no)) return; const r = ++last; n++;
+    Object.values(QW.qr).filter(x => qwIn(x.date)).sort((a, b) => dKey(a.date) - dKey(b.date)).forEach(x => x.txns.forEach(t => { if (have.has(t.no)) return; const r = ++last; n++;
       M.set(r, { B: qwSerial(x.date), C: t.tid, D: t.no, E: t.wallet, F: t.amtC / 100, G: t.mdrPct, H: (t.amtC < 0 ? -t.discC : t.discC) / 100, I: t.sstC / 100, L: t.refOf }); }));
     if (last > 2005) notes.push(`TXN DATA has room up to row 2005 — ${last - 2005} row(s) went below it, extend the formulas`);
     diffs.push(...qwWrite(R, M, { ss: Z.ss })); edits.push([ts.path, qwJoin(R)]); notes.push(`TXN DATA +${n}`); }
   { const R = qwRows(await Z.z.file(bs.path).async('string')), have = new Set(); let last = 5;
     R.rows.forEach(r => { const b = qwCellsOf(r.xml).find(x => x.ref === 'B'), v = b && qwVal(b.xml, Z.ss); if (r.r > 5 && v) { have.add(String(v)); last = Math.max(last, r.r); } });
     const M = new Map(); let n = 0;
-    Object.values(QW.bank).filter(b => b.kind === 'QR' && !have.has(b.ref)).sort((a, b) => dKey(a.sales) - dKey(b.sales)).forEach(b => { const r = ++last; n++; M.set(r, { B: b.ref, C: qwSerial(b.date), D: b.time, E: b.amtC / 100, F: b.from }); });
+    Object.values(QW.bank).filter(b => b.kind === 'QR' && qwIn(b.sales) && !have.has(b.ref)).sort((a, b) => dKey(a.sales) - dKey(b.sales)).forEach(b => { const r = ++last; n++; M.set(r, { B: b.ref, C: qwSerial(b.date), D: b.time, E: b.amtC / 100, F: b.from }); });
     diffs.push(...qwWrite(R, M, { ss: Z.ss })); edits.push([bs.path, qwJoin(R)]); notes.push(`BANK DATA +${n}`); }
   // month sheets: one row per day (row 6 + day), key-in columns only
-  const byM = {}; D.qr.forEach(x => { if (!x.s && x.tct == null) return; (byM[pvMk(x.date)] = byM[pvMk(x.date)] || []).push(x); });
-  Object.values(QW.tct).forEach(t => { const m = pvMk(t.date); if (!byM[m] || byM[m].some(x => dKey(x.date) === dKey(t.date))) return; if (t.qrE == null && t.qrK == null) return; byM[m].push({ date: t.date, tE: t.qrE, tK: t.qrK }); });
+  const byM = {}; D.qr.filter(x => qwIn(x.date)).forEach(x => { if (!x.s && x.tct == null) return; (byM[pvMk(x.date)] = byM[pvMk(x.date)] || []).push(x); });
+  Object.values(QW.tct).filter(t => qwIn(t.date)).forEach(t => { const m = pvMk(t.date); if (!byM[m] || byM[m].some(x => dKey(x.date) === dKey(t.date))) return; if (t.qrE == null && t.qrK == null) return; byM[m].push({ date: t.date, tE: t.qrE, tK: t.qrK }); });
   for (const [m, list] of Object.entries(byM)) {
     const sn = `${qwMon[m % 100 - 1]} ${Math.floor(m / 100)}`, sh = qwSheet(Z, new RegExp('^' + sn + '$')); if (!sh) { notes.push(`sheet "${sn}" not found — add the month sheet`); continue; }
     const R = qwRows(await Z.z.file(sh.path).async('string')), M = new Map();
@@ -6301,7 +6302,7 @@ async function qwMasterWp() {
   { const R = qwRows(await Z.z.file(ts.path).async('string')), have = new Set(); let last = 1;
     R.rows.forEach(r => { if (r.r < 2) return; const c = qwCellsOf(r.xml), d = c.find(x => x.ref === 'D'), v = d && qwVal(d.xml, Z.ss); if (v != null && v !== '') { have.add(String(v)); last = Math.max(last, r.r); } });
     const M = new Map(); let n = 0;
-    Object.values(QW.wp).filter(t => !have.has(t.refNo)).sort((a, b) => a.ts < b.ts ? -1 : 1).forEach(t => { const r = ++last, o = { A: qwSerial(t.rep) }; n++;
+    Object.values(QW.wp).filter(t => qwIn(t.rep) && !have.has(t.refNo)).sort((a, b) => a.ts < b.ts ? -1 : 1).forEach(t => { const r = ++last, o = { A: qwSerial(t.rep) }; n++;
       t.raw.forEach((v, i) => { const col = qwColL(2 + i); o[col] = i === 2 || i === 3 || i === 1 ? v : numy(v); }); M.set(r, o); });
     diffs.push(...qwWrite(R, M, { ss: Z.ss }));
     // past row 12001: the rows get the V:Y formulas of row 2, and every range …$12001 in the workbook grows (2,000 rows to spare)
@@ -6315,14 +6316,14 @@ async function qwMasterWp() {
   { const R = qwRows(await Z.z.file(bs.path).async('string')), have = new Set(); let last = 1;
     R.rows.forEach(r => { if (r.r < 2) return; const p = qwCellsOf(r.xml).find(x => x.ref === 'P'), v = p && qwVal(p.xml, Z.ss); if (v != null && v !== '') { have.add(String(v)); last = Math.max(last, r.r); } });
     const M = new Map(); let n = 0;
-    Object.values(QW.bank).filter(b => b.kind === 'WP' && !have.has(b.ref)).sort((a, b) => dKey(a.date) - dKey(b.date)).forEach(b => { const r = ++last, o = {}; n++;
+    Object.values(QW.bank).filter(b => b.kind === 'WP' && qwIn(b.sales) && !have.has(b.ref)).sort((a, b) => dKey(a.date) - dKey(b.date)).forEach(b => { const r = ++last, o = {}; n++;
       b.raw.slice(0, 29).forEach((v, i) => { const s = String(v), x = s.replace(/,/g, ''); o[qwColL(1 + i)] = [0, 6, 7, 8, 9, 16, 17, 20, 22].includes(i) && /^-?\d+(\.\d+)?$/.test(x) ? +x : s; }); M.set(r, o); });
     if (last > 201) notes.push(`BANK_CREDITS formulas reach row 201 — ${last - 201} row(s) went below, extend columns AE:AH`);
     diffs.push(...qwWrite(R, M, { ss: Z.ss })); edits.push([bs.path, qwJoin(R)]); notes.push(`BANK_CREDITS +${n}`); }
   if (cs) { const R = qwRows(await Z.z.file(cs.path).async('string')), start = {};
     R.rows.forEach(r => { const a = qwCellsOf(r.xml).find(x => x.ref === 'A'); if (!a || /<f[\s>]/.test(a.xml)) return; const v = qwVal(a.xml, Z.ss); if (typeof v === 'number' && v > 40000) { const d = fromJsDate(new Date((v - 25569) * 864e5)); if (d.d === 1) start[pvMk(d)] = r.r; } });
     const M = new Map(); let n = 0;
-    Object.values(QW.tct).forEach(t => { const s = start[pvMk(t.date)]; if (!s || (t.wpE == null && t.wpK == null)) return; M.set(s + t.date.d, { B: t.wpE != null ? t.wpE / 100 : null, C: t.wpK != null ? t.wpK / 100 : null }); n++; });
+    Object.values(QW.tct).filter(t => qwIn(t.date)).forEach(t => { const s = start[pvMk(t.date)]; if (!s || (t.wpE == null && t.wpK == null)) return; M.set(s + t.date.d, { B: t.wpE != null ? t.wpE / 100 : null, C: t.wpK != null ? t.wpK / 100 : null }); n++; });
     diffs.push(...qwWrite(R, M, { ss: Z.ss }).map(d => ({ ...d, sheet: 'COMPARISON DAILY' }))); edits.push([cs.path, qwJoin(R)]); notes.push(`COMPARISON DAILY TCT: ${n} day(s)`); }
   if (lim) { const grow = x => x.replace(/(:\$[A-Z]{1,3}\$)12001\b/g, `$1${lim}`), done = new Map(edits);
     for (const sh of Z.sheets) { const f = Z.z.file(sh.path); if (!f) continue; done.set(sh.path, grow(done.has(sh.path) ? done.get(sh.path) : await f.async('string'))); }
@@ -6348,18 +6349,8 @@ function qwTbl(k, D) {
     ${D.wp.map(x => { const o = x.o, st = qwSt(o && o.net, x.bank); return `<tr><td>${dmyStr(x.date)}</td><td class="r">${o ? o.n : ''}</td><td class="r">${o ? m(o.g) : ''}</td><td class="r">${o && o.f ? m(o.f) : ''}</td><td class="r"><b>${o ? m(o.net) : ''}</b></td><td>${x.bdate ? dmyStr(x.bdate) : ''}</td><td class="r">${m(x.bank)}</td><td class="${sc(st)}">${st}${st === 'CHECK' ? ' ' + fmtC(x.bank - o.net) : ''}</td><td class="r">${m(x.tE)}</td><td class="r">${m(x.tK)}</td><td class="r">${dif(x.myt || null, x.tct)}</td><td class="r">${o && o.g - o.ktm ? m(o.g - o.ktm) : ''}</td></tr>`; }).join('')}</table></div>
     <p class="hint">WavPay days = refNo date (your daily files). KTMB TCT counts by Malaysian time, so it is compared with the KTM transactions of the same Malaysian day (the GHPKTM time stamp).</p></section>`;
 }
-// Settlement: the files you keep in DETAILED BY MONTH / WAVPAY yymm, and the checks per day
-EXT.render.W = function renderW() {
-  const D = qwDays();
-  const h = `<section class="card"><h3>QR NSS · WavPay — files</h3><p class="hint">Drop: RevPay daily PDFs (<code>ST01MER…pdf</code>) · WavPay CSV export · Maybank CSV statement (collection account) · <b>KTMB TCT to NSS 2026.xlsx</b>. Updating your master Excel → <b>Collection</b>.</p>
-  <div class="actions"><label class="muted">From <input class="in" data-act="qwfrom" value="${esc(QW.from)}" placeholder="dd/mm/yyyy" size="11"></label>
-  <button class="btn pri" data-act="qwpdf" title="yymm QR NSS KTMB - dd.mm.yyyy.pdf, one folder per month">⬇ QR PDFs (your file names)</button>
-  <button class="btn pri" data-act="qwwp" title="SETTLEMENT REPORT WAVEPAY yymmdd.xlsx, one per day">⬇ WavPay daily files</button></div></section>`;
-  if (!D.qr.length && !D.wp.length) { panel().innerHTML = h + empty('Nothing loaded yet', 'Drop the RevPay PDFs, the WavPay CSV export and the Maybank statement — the days are matched to the bank and to the KTMB TCT file by themselves.'); return; }
-  panel().innerHTML = h + qwTbl('QR', D) + qwTbl('WP', D);
-};
-// Collection: your master Excel (QR NSS KTMB MASTER SUMMARY / WAVEPAY SUMMARY) updated from the sources, + what is still not in the bank
-{ const i = TABS.findIndex(t => t[0] === 'W'); TABS.splice(i + 1, 0, ['O', 'Collection', 'QR NSS · WavPay master Excel']); }
+// Collection (sidebar group of its own): your files with your names, your master Excel updated, what is still not in the bank
+TABS.push(['O', 'Collection', 'QR NSS · WavPay']);
 EXT.render.O = function renderO() {
   const k = QW.co === 'WP' ? 'WP' : 'QR', D = qwDays(), qr = k === 'QR', M = qr ? QW.mQr : QW.mWp, nm = qr ? 'QR NSS KTMB MASTER SUMMARY 2026.xlsx' : 'WAVEPAY SUMMARY.xlsx';
   const days = qr ? D.qr.filter(x => x.s).map(x => ({ date: x.date, net: x.s.netC, bank: x.bank })) : D.wp.filter(x => x.o).map(x => ({ date: x.date, net: x.o.net, bank: x.bank }));
@@ -6367,7 +6358,10 @@ EXT.render.O = function renderO() {
   const out = days.filter(x => x.bank == null && x.net);
   let h = `<section class="card"><h3>${qr ? 'QR NSS' : 'WavPay'} — update ${esc(nm)}</h3>
   <p class="hint">1. Drop <b>${esc(nm)}</b> with the new ${qr ? 'RevPay PDFs' : 'WavPay CSV export'}, the Maybank statement and KTMB TCT to NSS 2026.xlsx. 2. Click Update — the same workbook comes back with only what is not in it yet (${qr ? 'TXN DATA · BANK DATA · month sheet TXN, SALES, REFUND, MDR, MDR BACK, SST, TCT ETS, TCT KOMUTER' : 'TXN_DATA · BANK_CREDITS · COMPARISON DAILY TCT'}). Every formula and everything you typed stays.</p>
-  <div class="actions"><span class="pill ${M ? 'okp' : 'warnp'}">${M ? '✓ ' + esc(M.name) : 'Master not dropped yet'}</span><button class="btn pri" data-act="${qr ? 'qwmq' : 'qwmw'}" ${M ? '' : 'disabled'}>⬇ Update ${esc(nm)}</button></div></section>`;
+  <div class="actions"><button class="btn pri" data-act="${qr ? 'qwmq' : 'qwmw'}">⬇ Download ${esc(nm)} (updated)</button>
+  <button class="btn" data-act="${qr ? 'qwpdf' : 'qwwp'}">⬇ ${qr ? 'PDFs renamed: yymm QR NSS KTMB - dd.mm.yyyy.pdf' : 'Daily files: SETTLEMENT REPORT WAVEPAY yymmdd.xlsx'}</button>
+  <label class="muted">From <input class="in" data-act="qwfrom" value="${esc(QW.from)}" placeholder="dd/mm/yyyy" size="11"></label><label class="muted">to <input class="in" data-act="qwto" value="${esc(QW.to)}" placeholder="dd/mm/yyyy" size="11"></label><small class="muted">empty = all days loaded</small>
+  <span class="pill ${M ? 'okp' : 'warnp'}">${M ? '✓ ' + esc(M.name) : 'Drop ' + esc(nm) + ' first'}</span></div></section>`;
   if (QW.last && QW.last.nm === (qr ? 'QR NSS KTMB MASTER SUMMARY' : 'WAVEPAY SUMMARY')) h += `<section class="card"><h3>Last update</h3><p>${QW.last.notes.map(esc).join(' · ')}</p>${QW.last.diffs.length ? `<p class="neg">These cells already had another value — kept as you typed them:</p><table class="t dense"><tr><th>Sheet</th><th>Cell</th><th class="r">In the file (kept)</th><th class="r">From the sources</th></tr>${QW.last.diffs.slice(0, 60).map(d => `<tr><td>${esc(d.sheet || '')}</td><td>${d.col}${d.r}</td><td class="r">${esc(String(d.was))}</td><td class="r neg">${esc(String(d.now))}</td></tr>`).join('')}</table>` : '<p class="ok">Every existing cell agrees with the sources.</p>'}</section>`;
   if (days.length) h += `<section class="card"><h3>Collection per month</h3><table class="t dense"><tr><th>Month</th><th class="r">Days</th><th class="r">Net (should come in)</th><th class="r">Bank received</th><th class="r">Not in bank yet</th></tr>${Object.values(mon).map(o => `<tr><td>${qwMon[o.m.m - 1]} ${o.m.y}</td><td class="r">${o.n}</td><td class="r">${fmtC(o.net)}</td><td class="r">${fmtC(o.bank)}</td><td class="r ${o.out ? 'neg' : ''}">${fmtC(o.out)}</td></tr>`).join('')}</table>
     ${out.length ? `<p class="hint">Not in the bank yet: ${out.map(x => `${dmyStr(x.date)} ${fmtC(x.net)}`).join(' · ')} — load the next Maybank statement.</p>` : ''}</section>`;
@@ -6377,9 +6371,10 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-act]'); if (!b || b.disabled) return; const a = b.dataset.act;
     if (a === 'qwpdf') await qwDlPdf(); else if (a === 'qwwp') await qwDlWp();
-    else if (a === 'qwmq') await busy('Updating QR NSS MASTER SUMMARY…', qwMasterQr); else if (a === 'qwmw') await busy('Updating WAVEPAY SUMMARY…', qwMasterWp);
+    else if (a === 'qwmq') { if (!QW.mQr) toast('Drop QR NSS KTMB MASTER SUMMARY 2026.xlsx first', 'bad'); else await busy('Updating QR NSS MASTER SUMMARY…', qwMasterQr); }
+    else if (a === 'qwmw') { if (!QW.mWp) toast('Drop WAVEPAY SUMMARY.xlsx first', 'bad'); else await busy('Updating WAVEPAY SUMMARY…', qwMasterWp); }
   });
-  document.addEventListener('change', e => { if (e.target.dataset.act !== 'qwfrom') return; const v = e.target.value.trim(); if (v && !anyDate(v)) { toast('From: dd/mm/yyyy', 'bad'); return; } QW.from = v; });
+  document.addEventListener('change', e => { const a = e.target.dataset.act; if (a !== 'qwfrom' && a !== 'qwto') return; const v = e.target.value.trim(); if (v && !anyDate(v)) { toast('Date: dd/mm/yyyy', 'bad'); return; } QW[a === 'qwfrom' ? 'from' : 'to'] = v; });
 }
 
 
@@ -7775,7 +7770,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v86';
+const SE_VER = 'v87';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -7884,7 +7879,7 @@ document.addEventListener('change', async e => {
     ['home', '', [{ k: 'H', name: 'Overview', sub: 'Today at a glance' }]],
     ['set', 'Settlement Project', [
       ...terms().map(t => ({ k: 'A', term: t, name: termName(t) || t, sub: 'Daily Settlement · Sales Report · Invoice Summary' })),
-      ...['B', 'C', 'K', 'T', 'W', 'M', 'X'].filter(has).map(k => ({ k, name: k === 'C' ? ((typeof ferryProj === 'function' && ferryProj() || {}).name || 'Ferry') : tabName(k), sub: tabSub(k) }))]],
+      ...['B', 'C', 'K', 'T', 'M', 'X'].filter(has).map(k => ({ k, name: k === 'C' ? ((typeof ferryProj === 'function' && ferryProj() || {}).name || 'Ferry') : tabName(k), sub: tabSub(k) }))]],
     ['cb', 'Import Cashbook', has('V') ? [
       { k: 'V', pv: 'ALL', name: 'All payment vouchers', sub: 'AutoCount Import CashBook · every project' },
       { k: 'V', pv: 'KT', name: 'Kuala Terengganu', sub: 'PV · M1TPV', s: 1 }, { k: 'V', pv: 'MS', name: 'Melaka Sentral', sub: 'PV · MSM2TPV', s: 1 },
@@ -7909,7 +7904,7 @@ document.addEventListener('change', async e => {
   ];
   const isOn = it => S.tab === it.k && (it.term == null || S.termTab === it.term) && (it.pv == null || pvSel() === it.pv || (it.pv === 'ALL' && !items().find(x => x[0] === 'cb')[2].some(x => x.pv === pvSel() && x.pv !== 'ALL') && pvSel() !== 'SET')) && (it.jv == null || jvSel() === it.jv) && (it.et == null || S.eTerm === it.et) && (it.mail == null || S.qMail === it.mail) && (it.co == null || (typeof QW !== 'undefined' && QW.co === it.co));
   // a file belongs to the open project when its module matches (bus terminals: same terminal; its ledger files count too)
-  const mine = f => !f.ok || (S.tab === 'J' && f.module === 'V') || (S.tab === 'O' && f.module === 'W') || (f.module === S.tab && (S.tab !== 'A' || !f.term || f.term === S.termTab)) || (S.tab === 'A' && f.module === 'L' && f.term === S.termTab) || (S.tab === 'L' && f.module === 'L');
+  const mine = f => !f.ok || (S.tab === 'J' && f.module === 'V') || (f.module === S.tab && (S.tab !== 'A' || !f.term || f.term === S.termTab)) || (S.tab === 'A' && f.module === 'L' && f.term === S.termTab) || (S.tab === 'L' && f.module === 'L');
   const count = it => it.k === 'Q' ? (typeof mlPageCount === 'function' ? mlPageCount(it.mail) : 0) : it.k === 'V' ? 0 : (S.files || []).filter(f => f.ok && f.module === it.k && (it.k !== 'A' || !f.term || f.term === it.term)).length;
   let openG = null;   // null = follow the page you are on
   const attrs = it => `data-act="tab" data-v="${it.k}"${it.term ? ` data-term="${esc(it.term)}"` : ''}${it.pv ? ` data-pv="${it.pv}"` : ''}${it.jv ? ` data-jv="${it.jv}"` : ''}${it.et ? ` data-et="${it.et}"` : ''}${it.mail ? ` data-mail="${esc(it.mail)}"` : ''}${it.co ? ` data-co="${it.co}"` : ''}`;
@@ -7992,7 +7987,7 @@ document.addEventListener('change', async e => {
     const files = (S.files || []).filter(f => f.ok);
     const projects = [
       ...terms().map(t => ({ name: termName(t) || t, sel: `[data-v="A"][data-term="${t}"]`, n: files.filter(f => f.module === 'A' && (!f.term || f.term === t)).length })),
-      ...['B', 'C', 'K', 'T', 'W', 'M', 'X'].filter(k => TABS.some(t => t[0] === k)).map(k => ({ name: k === 'C' ? (safe(() => ferryProj().name, '') || 'Ferry') : (TABS.find(t => t[0] === k) || [])[1], sel: `[data-v="${k}"]`, n: files.filter(f => f.module === k).length }))
+      ...['B', 'C', 'K', 'T', 'M', 'X'].filter(k => TABS.some(t => t[0] === k)).map(k => ({ name: k === 'C' ? (safe(() => ferryProj().name, '') || 'Ferry') : (TABS.find(t => t[0] === k) || [])[1], sel: `[data-v="${k}"]`, n: files.filter(f => f.module === k).length }))
     ];
     const pv = safe(() => pvList().filter(v => !v.off), []);
     const mails = safe(() => Object.keys(ML_TPL0).flatMap(id => mlEmails(id).filter(e => e.att.length).map(e => ({ ...e, page: Object.keys(ML_PAGES).find(p => ML_PAGES[p].includes(id)) }))), []);
@@ -8000,7 +7995,7 @@ document.addEventListener('change', async e => {
     const todo = [];
     // QR NSS · WavPay: days where the bank or KTMB TCT does not agree with the statement
     const qw = safe(() => { const D = qwDays(); return D.qr.filter(x => x.s && ((x.bank != null && x.bank !== x.s.netC) || (x.tct != null && x.tct !== x.s.salesC))).map(x => 'QR ' + dmyStr(x.date)).concat(D.wp.filter(x => x.o && x.bank != null && x.bank !== x.o.net).map(x => 'WavPay ' + dmyStr(x.date))); }, []);
-    if (qw.length) todo.push({ t: `QR NSS · WavPay: ${qw.length} day${qw.length > 1 ? 's' : ''} to check (bank or TCT differs)`, sub: qw.slice(0, 4).join(', ') + (qw.length > 4 ? '…' : ''), sel: '[data-v="W"]', lvl: 'warn' });
+    if (qw.length) todo.push({ t: `QR NSS · WavPay: ${qw.length} day${qw.length > 1 ? 's' : ''} to check (bank or TCT differs)`, sub: qw.slice(0, 4).join(', ') + (qw.length > 4 ? '…' : ''), sel: '[data-v="O"]', lvl: 'warn' });
     const vBad = pv.filter(v => !v.ok), vNoDoc = pv.filter(v => !v.doc), vNoAcc = pv.filter(v => v.lines.some(l => !l.acc) || !v.payee);
     if (vBad.length) todo.push({ t: `${vBad.length} payment voucher${vBad.length > 1 ? 's do' : ' does'} not match the settlement total`, sub: vBad.map(v => v.P.label).join(', '), sel: '[data-v="V"][data-pv="ALL"]', lvl: 'bad' });
     if (vNoAcc.length) todo.push({ t: `Account code or payee missing on ${vNoAcc.length} voucher${vNoAcc.length > 1 ? 's' : ''}`, sub: [...new Set(vNoAcc.map(v => v.P.label))].join(', '), sel: '[data-v="V"][data-pv="SET"]', lvl: 'bad' });
