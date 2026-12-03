@@ -4530,7 +4530,7 @@ const JV_HDR = {
 };
 function jvCfg() {
   const c = pvCfg(), j = c.jv = c.jv || {};
-  j.start = j.start || {}; j.mc = j.mc || {}; j.code = j.code || 'JV-'; j.type = j.type || 'GENERAL';
+  j.start = j.start || {}; j.ym = j.ym || {}; j.mc = j.mc || {}; j.code = j.code || 'JV-'; j.type = j.type || 'GENERAL';
   j.mcAcc = j.mcAcc || '733-0000'; j.mcAccD = j.mcAccD || 'MERCHANT CHARGES';
   return j;
 }
@@ -4625,7 +4625,7 @@ function jvList() {
   // JV No: code + 3-digit running no. + /YYMM of the journal date (JV-048/2610)
   const cnt = {};
   res.forEach(e => { const x = JV.ed[e.key] || {}, y = pvYYMM(e.date); if (x.no) { e.doc = x.no; return; } if (e.off) { e.doc = ''; return; }
-    const st = C.start[y]; if (st == null) { e.doc = ''; return; } cnt[y] = cnt[y] == null ? +st : cnt[y] + 1; e.doc = `${C.code}${String(cnt[y]).padStart(3, '0')}/${y}`; });
+    const st = C.start[y]; if (st == null) { e.doc = ''; return; } cnt[y] = cnt[y] == null ? +st : cnt[y] + 1; e.doc = `${C.code}${String(cnt[y]).padStart(3, '0')}/${C.ym[y] || y}`; });   // the YYMM in the number can be changed per month (JV No table)
   return res;
 }
 
@@ -4693,7 +4693,7 @@ function jvNumbering(all) {
   const C = jvCfg(), ms = [...new Set(all.filter(e => !e.off).map(e => pvYYMM(e.date)))].sort();
   if (!ms.length) return '';
   return `<table class="t dense"><tr><th>Month (YYMM)</th><th class="r">Start no.</th><th>Journals</th><th>JV No given</th></tr>${ms.map(y => { const es = all.filter(e => !e.off && pvYYMM(e.date) === y), docs = es.map(e => e.doc).filter(Boolean);
-    return `<tr><td><b>${esc(y)}</b></td><td class="r"><input class="in" type="number" min="1" style="width:76px" data-act="jvst" data-y="${esc(y)}" value="${C.start[y] != null ? C.start[y] : ''}" placeholder="start"></td><td>${es.length}</td><td>${docs.length ? esc(docs[0]) + (docs.length > 1 ? ' → ' + esc(docs[docs.length - 1]) : '') : '<span class="neg">type the start no.</span>'}</td></tr>`; }).join('')}</table>`;
+    return `<tr><td><input class="in" style="width:70px;font-weight:600" data-act="jvym" data-y="${esc(y)}" value="${esc(C.ym[y] || y)}" maxlength="4" title="YYMM used in the JV No — journal dates stay as they are"></td><td class="r"><input class="in" type="number" min="1" style="width:76px" data-act="jvst" data-y="${esc(y)}" value="${C.start[y] != null ? C.start[y] : ''}" placeholder="start"></td><td>${es.length}</td><td>${docs.length ? esc(docs[0]) + (docs.length > 1 ? ' → ' + esc(docs[docs.length - 1]) : '') : '<span class="neg">type the start no.</span>'}</td></tr>`; }).join('')}</table>`;
 }
 EXT.render.J = function renderJ() {
   const sel = JV.sel || 'ALL', all = jvList(), list = all.filter(e => sel === 'ALL' || jvGrp(e) === sel);
@@ -4733,6 +4733,7 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
     else if (a === 'jvno') { const v = clean(t.value).toUpperCase(); if (v) ed(k).no = v; else delete ed(k).no; }
     else if (a === 'jvdate') { const d = anyDate(t.value); if (!d) { toast('Date: dd/mm/yyyy', 'bad'); return; } ed(k).date = dmyStr(d); }
     else if (a === 'jvhd') ed(k)[t.dataset.f] = clean(t.value);
+    else if (a === 'jvym') { const v = t.value.trim(); if (!v || v === t.dataset.y) delete C.ym[t.dataset.y]; else if (/^\d{4}$/.test(v)) C.ym[t.dataset.y] = v; else { toast('YYMM: 4 digits, e.g. 2611', 'bad'); return; } pvSave(); }
     else if (a === 'jvst') { const v = t.value.trim(); if (v === '') delete C.start[t.dataset.y]; else C.start[t.dataset.y] = Math.max(1, Math.floor(+v)); pvSave(); }
     else if (a === 'jvmc') { const o = C.mc[t.dataset.id] = C.mc[t.dataset.id] || {}; if (t.value.trim() === '') delete o[t.dataset.hw]; else { const v = num(t.value); if (v == null) { toast('Merchant charges: a number, e.g. 179.11', 'bad'); return; } o[t.dataset.hw] = cents(v); } pvSave(); }
     else if (a === 'jvcf') { const f = t.dataset.f, v = t.value.trim(); if (v) C[f] = f === 'code' ? v.toUpperCase() : v; pvSave(); }
@@ -7825,7 +7826,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v90';
+const SE_VER = 'v91';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
