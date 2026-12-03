@@ -3090,9 +3090,9 @@ function bSites() {
   el.innerHTML = sites.map(site => {
     const B = computeB(site), P = S.B.sites[site], good = B.checks.every(c => c.level !== 'warn' && c.ok);
     return `<section class="card"><h3>${esc(P.site)} <span class="pill ${good ? 'okp' : 'warnp'}">${good ? '✓' : '⚠'} ${esc(dmyStr(P.date))}</span> <small class="muted">${esc(P.file)}</small></h3>
-    <div class="stats">${stat('Detail rows', B.count.toLocaleString())}${stat('Σ Amount', fmtC(B.totAmt))}${stat('Commission', fmtC(B.sumComm))}${stat('Payout (Summary)', fmtC(B.sumPay))}${stat('Bank-in (Detail TOTAL)', fmtC(B.bankC), 'hl')}</div>
+    <div class="stats">${stat('Detail rows', B.count.toLocaleString())}${stat('Σ Amount', fmtC(B.totAmt))}${stat('Commission (day total × MDR, rounded once)', fmtC(B.detCommC))}${stat('Bank-in (Detail TOTAL)', fmtC(B.bankC), 'hl')}</div>
     <table class="t"><tr><th>Bank/PSP</th><th>Scheme</th><th class="r">Count</th><th class="r">Amount</th><th class="r">MDR %</th><th class="r">Commission</th><th class="r">Payout</th></tr>${B.list.map(g => `<tr><td>${esc(g.psp)}</td><td>${esc(g.scheme)}</td><td class="r">${g.count.toLocaleString()}</td><td class="r">${fmtC(g.amtC)}</td><td class="r">${g.mdr.toFixed(2)}</td><td class="r">${fmtC(g.commC)}</td><td class="r">${fmtC(g.payC)}</td></tr>`).join('')}<tr class="tot"><td colspan="2">Total (Summary)</td><td class="r">${B.count.toLocaleString()}</td><td class="r">${fmtC(B.totAmt)}</td><td></td><td class="r">${fmtC(B.sumComm)}</td><td class="r">${fmtC(B.sumPay)}</td></tr><tr class="tot"><td colspan="2">TOTAL (sheet Detail)</td><td class="r">${B.count.toLocaleString()}</td><td class="r">${fmtC(B.totAmt)}</td><td></td><td class="r">${fmtC(B.detCommC)}</td><td class="r">${fmtC(B.bankC)}</td></tr></table>
-    <p class="hint">The Detail total (formula without rounding) may differ by RM0.01–0.02 from the Summary — this is accepted.</p>
+    <p class="hint">Commission and bank-in follow your Summary Prolintas Sales: ROUND(day sales × MDR, 2) once on the day total. The PSP Summary rounds each scheme, so its Total (Summary) row can be RM0.01–0.02 off — shown for reference only.</p>
     ${chkHtml(B.checks)}
     <details><summary>Preview Detail (first 50 rows of ${B.count.toLocaleString()})</summary><div class="scroll"><table class="t dense"><tr>${['ID', 'Bank/PSP', 'Trxn Date', 'Settle Date', 'Outlet', 'MID', 'TID', 'Scheme', 'Card', 'Amount', 'MDR %', 'Commission', 'Payout'].map(x => `<th>${x}</th>`).join('')}</tr>${P.rows.slice(0, 50).map(r => { const m = mdrFor(r.scheme) / 100, a = r.amtC / 100; return `<tr><td>${esc(r.id)}</td><td>${esc(r.psp)}</td><td>${esc(r.trx)}</td><td>${esc(r.settle)}</td><td>${esc(r.outlet)}</td><td>${esc(r.mid)}</td><td>${esc(r.tid)}</td><td>${esc(r.scheme)}</td><td>${esc(r.card)}</td><td class="r">${a.toFixed(2)}</td><td class="r">${(m * 100).toFixed(2)}%</td><td class="r">${(a * m).toFixed(4)}</td><td class="r">${(a - a * m).toFixed(4)}</td></tr>`; }).join('')}</table></div></details>
     <div class="actions"><button class="btn pri" data-act="dlb" data-v="${esc(site)}">⬇ ${esc(nameB(P.site, P.date))}</button></div></section>`;
@@ -7825,7 +7825,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v89';
+const SE_VER = 'v90';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
