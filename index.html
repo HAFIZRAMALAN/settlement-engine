@@ -2963,7 +2963,7 @@ function renderE() {
   h += `<section class="card"><h3>2 · Operator <span class="pill">${nOn} / ${Rall.length} dipilih</span></h3>
   <div class="row" style="gap:8px;margin:4px 0 8px;flex-wrap:wrap"><input class="search" id="e-opq" placeholder="Cari operator / email… (cth ANJUR)" value="${esc(S.eOpQ || '')}">${q ? `<button class="btn pri" data-act="eopset" data-v="vis">Pilih ${vis.length} hasil carian sahaja</button><button class="btn" data-act="eopset" data-v="add">+ Tambah hasil carian</button>` : ''}<span class="sp"></span><button class="btn" data-act="eopset" data-v="all">Pilih semua</button><button class="btn" data-act="eopset" data-v="none">Kosongkan</button></div>
   <div class="scroll tall" id="e-opscroll"><table class="t dense"><tr><th style="width:34px"></th><th>Company</th><th>EMAIL</th><th>EMAIL_CC</th>${Pall.days.map(D => `<th class="r">${esc(dmyStr(D.date))}</th>`).join('')}<th class="r">FINAL_AMOUNT</th></tr>
-  ${vis.map(r => `<tr class="${r.to ? '' : 'rneg'}"${onOp(r.key) ? '' : ' style="opacity:.42"'}><td><input type="checkbox" data-act="eop" data-k="${esc(r.key)}" ${onOp(r.key) ? 'checked' : ''} aria-label="Pilih ${esc(r.co)}"></td><td><b>${esc(r.co)}</b></td><td><input class="in" style="min-width:230px" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="to" value="${esc(r.to)}"></td><td><input class="in" style="min-width:320px" title="Several Cc: separate with ;" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="cc" value="${esc(r.cc)}"></td>${r.per.map(p => `<td class="r">${p.has ? moneyHtml(Math.round(p.fin * 100)) : '<span class="z">–</span>'}</td>`).join('')}<td class="r"><b>${moneyHtml(Math.round(r.total * 100))}</b></td></tr>`).join('')}</table></div></section>`;
+  ${vis.map(r => `<tr class="${r.to ? '' : 'rneg'}"${onOp(r.key) ? '' : ' style="opacity:.42"'}><td><input type="checkbox" data-act="eop" data-k="${esc(r.key)}" ${onOp(r.key) ? 'checked' : ''} aria-label="Pilih ${esc(r.co)}"></td><td data-act="eopn" style="cursor:pointer" title="Klik untuk pilih / buang"><b>${esc(r.co)}</b>${eNoteBadge(Pall, r)}</td><td><input class="in" style="min-width:230px" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="to" value="${esc(r.to)}"></td><td><input class="in" style="min-width:320px" title="Several Cc: separate with ;" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="cc" value="${esc(r.cc)}"></td>${r.per.map(p => `<td class="r">${p.has ? moneyHtml(Math.round(p.fin * 100)) : '<span class="z">–</span>'}</td>`).join('')}<td class="r"><b>${moneyHtml(Math.round(r.total * 100))}</b></td></tr>`).join('')}</table></div></section>`;
   const R = eRecords(P), pth = ePaths(P), miss = R.filter(r => !r.to), none = !R.length, nMail = t => typeof emEmails === 'function' ? eGroups(t).reduce((n, Q) => n + eRecords(Q).filter(r => r.to).length, 0) : 0;
   const tsOn = ts.filter(t => S.E.sets[t]);
   const modeH = `<div class="seg" style="flex-wrap:wrap;margin:10px 0 4px"><button class="${S.eSplit ? '' : 'on'}" data-act="esplit" data-v="0"><b>Gabung</b><small>1 email / operator untuk semua tarikh dipilih</small></button><button class="${S.eSplit ? 'on' : ''}" data-act="esplit" data-v="1"><b>Ikut fail</b><small>1 email / operator / fail (macam hantar harian)</small></button></div>
@@ -2974,7 +2974,16 @@ function renderE() {
   ${chkHtml([...P.warnings.map(w => ({ ok: false, label: w })), { ok: !miss.length, label: miss.length ? `No email for ${miss.map(r => r.co).join(', ')} — fill in below (saved straight to the directory)` : 'Every company has an email' }, { level: 'info', label: 'Data source Word', detail: pth.full }])}
   ${modeH}${none ? '<p class="banner">Tiada operator dipilih — tick sekurang-kurangnya satu di atas.</p>' : ''}<div class="actions"${none ? ' style="pointer-events:none;opacity:.45"' : ''}><button class="btn pri" data-act="edl" data-v="X">⬇ ${esc(pth.xlsx)}</button><button class="btn pri" data-act="edl" data-v="W">⬇ ${esc(pth.docx)}</button><button class="btn" data-act="edl" data-v="Z">⬇ ZIP kedua-dua</button><button class="btn ok" data-act="eoutlook" title="One email per operator straight into Outlook: To = EMAIL, Cc = EMAIL_CC (PIC) + the fixed Cc — Word mail merge cannot Cc">📨 Emails in Outlook — ${esc(P.term)}</button>${tsOn.length > 1 ? `<button class="btn ok" data-act="eoutlook" data-v="all" title="Every terminal with days picked (${tsOn.join(', ')}), same mode">📨 Semua terminal (${tsOn.join(' + ')})</button>` : ''}${ts.length > 1 ? '<button class="btn" data-act="edl" data-v="ALL">ZIP all terminals</button>' : ''}</div>
   <p class="hint"><b>Need Cc (operator PIC)?</b> Use <b>📨 Emails in Outlook</b>: one email per operator, To = EMAIL, Cc = EMAIL_CC (operator PIC) + everyone here: ${typeof emCcHtml === 'function' ? emCcHtml() : ''} Fill the PIC in the EMAIL_CC column below (kept in the directory). Word mail merge (below) can only fill To.</p><p class="hint">Save both files in the folder above → open the .docx → <i>Yes</i> on the SQL prompt → Finish &amp; Merge → Send Email Messages (To: EMAIL, Subject already filled, HTML format).</p></section>`;
+  const tot = Math.round(R.reduce((a, r) => a + r.total, 0) * 100), nAll = tsOn.reduce((n, t) => n + nMail(t), 0);
+  // always-visible summary + the two main actions, so the long operator list never hides them
+  h += `<div class="ebar"${none ? ' data-off="1"' : ''}><span><b>${esc(P.term)}</b> · ${esc(eDateRange(P))} · <b>${nOn}</b> operator · <b>${nMail(P.term)}</b> email (${S.eSplit ? 'ikut fail' : 'gabung'}) · FINAL <b>${fmtC(tot)}</b></span><span class="sp"></span><button class="btn" data-act="edl" data-v="Z">⬇ ZIP</button><button class="btn ok" data-act="eoutlook">📨 Outlook — ${esc(P.term)}</button>${tsOn.length > 1 ? `<button class="btn ok" data-act="eoutlook" data-v="all">📨 Semua terminal (${nAll})</button>` : ''}</div>`;
   panel().innerHTML = h + eDirHtml() + setH;
+}
+// what extra wording this operator's email will carry (undersales, one-off charges, negative final)
+function eNoteBadge(P, r) {
+  if (typeof emNotes !== 'function') return '';
+  const X = emNotes(P, r), t = [...X.notes, X.owe].filter(Boolean).map(x => x.replace(/<[^>]+>/g, '')).join('\n');
+  return t ? ` <span class="pill${X.owe ? ' badp' : ''}" title="${esc(t)}">✎ ${X.owe ? 'perlu bayar' : 'nota'}</span>` : '';
 }
 async function downloadE(v) {
   await busy('Building email merge files…', async () => {
@@ -2991,7 +3000,7 @@ document.addEventListener('click', async e => {
   if (a === 'edl') downloadE(b.dataset.v);
   else if (a === 'eterm') { S.eTerm = b.dataset.v; renderE(); }
   else if (a === 'esplit') { S.eSplit = b.dataset.v === '1'; renderE(); }
-  else if (a === 'eselday' || a === 'esel' || a === 'efrm' || a === 'eopset' || a === 'eop') {
+  else if (a === 'eselday' || a === 'esel' || a === 'efrm' || a === 'eopset' || a === 'eop' || a === 'eopn') {
     const t = S.eTerm, sel = S.eSel[t] = S.eSel[t] || { days: [], ops: null }, pool = ePool(t), v = b.dataset.v;
     if (a === 'eselday') { const k = +v, i = sel.days.indexOf(k); if (i >= 0) sel.days.splice(i, 1); else sel.days.push(k); }
     else if (a === 'esel') sel.days = pool.days.filter(D => v === 'all' || (v[0] === 'm' && D.date.y * 100 + D.date.m === +v.slice(1)) || (v[0] === 'f' && D.P === Object.values(S.E.files[t])[+v.slice(1)])).map(D => dKey(D.date));
@@ -2999,6 +3008,7 @@ document.addEventListener('click', async e => {
     else {
       const P = eBuild(t, true), all = P ? P.order : [], q = (S.eOpQ || '').toLowerCase(), vis = all.filter(k => { const r = eAddr(t, k); return !q || [P.names.get(k), r.to, r.cc].join(' ').toLowerCase().includes(q); });
       let on = sel.ops ? [...sel.ops] : [...all];
+      if (a === 'eopn') { const cb = b.parentNode.querySelector('[data-act=eop]'); if (cb) cb.click(); return; }
       if (a === 'eop') { const k = b.dataset.k; on = b.checked ? [...new Set([...on, k])] : on.filter(x => x !== k); }
       else if (v === 'all') on = null; else if (v === 'none') on = []; else if (v === 'vis') on = vis; else if (v === 'add') on = [...new Set([...on, ...vis])];
       sel.ops = on && all.every(k => on.includes(k)) && on.length >= all.length ? null : on;
@@ -4530,7 +4540,20 @@ document.addEventListener('change', async e => {
 const emCfg = () => { const c = mlCfg(); if (!c.emerge || !c.emerge.v2) c.emerge = { cc: '', v2: true }; return c.emerge; };
 const emM = v => { const n = Math.round((+v || 0) * 100) / 100; if (Math.abs(n) < 0.005) return '-'; const s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return n < 0 ? `(${s})` : s; };
 const EM_F = "font-family:Calibri,Aptos,Arial,sans-serif";
+// wording that follows the operator's own figures: one-off columns (undersales, monthly charges, refunds…) and a negative final amount
+const EM_STD = /^(sales report|terminal charges|pickup charges|parking charges)$/i;
+function emNotes(P, r) {
+  const per = r.per.filter(p => p.has), N = [];
+  P.cols.slice(0, -1).forEach((c, j) => { if (EM_STD.test(c.label.trim())) return;
+    const hit = per.filter(p => Math.round(p.vals[j] * 100)); if (!hit.length) return;
+    const sen = hit.reduce((s, p) => s + Math.round(p.vals[j] * 100), 0);
+    N.push(`<b>${esc(c.label.trim())}</b> of RM ${emM(Math.abs(sen) / 100)} ${sen < 0 ? 'deducted' : 'added'}${per.length > 1 ? ` (${hit.map(p => esc(p.date)).join(', ')})` : ''}`); });
+  const out = [];
+  if (N.length) out.push(`Please note that this settlement includes ${N.length > 1 ? N.slice(0, -1).join(', ') + ' and ' + N[N.length - 1] : N[0]}.`);
+  return { notes: out, owe: r.total < 0 ? `As the final amount is negative, <b>RM ${emM(-r.total)}</b> is payable by ${esc(r.co)} to NSS IT Solution Sdn Bhd. Kindly settle it within two (2) weeks from the settlement date.` : '' };
+}
 function emBody(P, r) {
+  const X = emNotes(P, r);
   const name = eName(P), rng = eDateRange(P), cols = P.cols, K = cols.length;
   const bd = 'border:1px solid #9DB3C2', td = `${bd};padding:6px 8px;${EM_F};font-size:10pt;color:#000`, th = `${bd};padding:22px 8px;${EM_F};font-size:9pt;font-weight:bold;color:#fff;background:#0F2B3D;text-align:center;vertical-align:middle`;
   const fin = 'background:#E9F7FA';
@@ -4544,10 +4567,10 @@ function emBody(P, r) {
 <table style="border-collapse:collapse;margin:9pt 0 10pt;${EM_F};font-size:11pt"><tr><td style="${g};padding:0 10px 2pt 0">Bus Operator</td><td style="${g};padding:0 10px 2pt 0">:</td><td>${esc(r.co)}</td></tr>
 <tr><td style="${g};padding:0 10px 0 0">Settlement Date</td><td style="${g};padding:0 10px 0 0">:</td><td>${esc(rng)}</td></tr></table>
 <p style="margin:0 0 6pt">Dear Sir/Madam,</p>
-<p style="margin:0 0 11pt">We are pleased to inform you that this is the Daily Settlement for <b>${esc(name)}</b> for the date of ${esc(rng)}. Thank you.</p>
+<p style="margin:0 0 11pt">We are pleased to inform you that this is the Daily Settlement for <b>${esc(name)}</b> for the date of ${esc(rng)}. Thank you.</p>${X.notes.map(t => `<p style="margin:0 0 11pt">${t}</p>`).join('')}
 <table style="border-collapse:collapse;width:${150 + 230 + K * 110}px"><tr>${['No.', 'Date', 'Company', ...cols.map(c => c.label)].map((h, j) => `<th style="${th};width:${j === 0 ? 40 : j < 3 ? 115 : 110}px">${esc(h)}</th>`).join('')}</tr>${rows}
 <tr><td colspan="${2 + K}" style="${td};${fin};text-align:right;font-weight:bold;color:#0F2B3D;font-size:11.5pt">FINAL AMOUNT (RM)</td><td style="${td};${fin};text-align:right">${emM(r.total)}</td></tr></table>
-<p style="margin:11pt 0 4pt"><b>Reminder:</b> Please ensure any outstanding are settled within two (2) weeks from the settlement date.</p>
+<p style="margin:11pt 0 4pt"><b>Reminder:</b> ${X.owe || 'Please ensure any outstanding are settled within two (2) weeks from the settlement date.'}</p>
 <p style="margin:0 0 12pt">Kindly feedback or inform any inquiry to this email <a href="mailto:finance.nssit@gohub.com.my" style="color:#0563C1">finance.nssit@gohub.com.my</a></p>
 <p style="margin:0 0 3pt">Best regards,</p>
 <p style="margin:0;font-weight:bold;color:#0F2B3D">FINANCE OPERATION</p>
@@ -7931,7 +7954,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v95';
+const SE_VER = 'v96';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -8459,6 +8482,7 @@ html .tag.ok,html .pill.okp{background:var(--okl)!important;color:var(--ok)!impo
 html .tag.warn{background:var(--warnl)!important;color:var(--warn)!important}
 html .pill.badp{background:var(--badl)!important;color:var(--bad)!important}
 html .pill{background:var(--pril)!important;color:var(--pri)!important}
+.ebar{position:sticky;bottom:0;z-index:20;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0;padding:10px 14px;border-radius:12px;background:var(--card);border:1px solid var(--line,#d5dde3);box-shadow:0 -6px 22px rgba(15,43,61,.14);font-size:.88rem}.ebar .sp{flex:1}.ebar[data-off] button{pointer-events:none;opacity:.45}
 
 /* checks + banners */
 html .checks{gap:6px!important}
