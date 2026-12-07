@@ -2942,12 +2942,20 @@ function eDirHtml() {
   ${log}
   <div class="seg">${ts.map(x => `<button class="${x === t ? 'on' : ''}" data-act="edirt" data-v="${x}"><b>${x}</b></button>`).join('')}</div>
   <div class="row" style="margin:8px 0"><input class="search" id="e-dirq" placeholder="Search code / name / email…" value="${esc(S.eDirQ || '')}"><span class="sp"></span><button class="btn" data-act="edirx">Export directory (.xlsx)</button></div>
-  <div class="scroll tall"><table class="t dense"><tr><th>Code (as in settlement)</th><th>Company name</th><th>EMAIL</th><th>EMAIL_CC</th><th>Source</th><th></th></tr>
+  <div class="scroll tall" id="e-dirscroll"><table class="t dense"><tr><th>Code (as in settlement)</th><th>Company name</th><th>EMAIL</th><th>EMAIL_CC</th><th>Source</th><th></th></tr>
   <tr><td><input class="in" id="e-nk" placeholder="NEW CODE" style="width:110px"></td><td><input class="in" id="e-nn" placeholder="Name (optional)" style="min-width:200px"></td><td><input class="in" id="e-nt" placeholder="email@…" style="min-width:220px"></td><td><input class="in" id="e-nc" placeholder="cc (optional)" style="min-width:200px"></td><td colspan="2"><button class="btn pri" data-act="ediradd" data-t="${t}">+ Add</button></td></tr>
   ${rows.map(([k, x]) => `<tr class="${x.to ? '' : 'rneg'}"><td><b>${esc(x.co || k)}</b></td><td><input class="in" style="min-width:420px" title="Several Cc: separate with ;" data-act="edired" data-t="${t}" data-k="${esc(k)}" data-f="name" value="${esc(x.name || '')}"></td><td><input class="in" style="min-width:220px" data-act="edired" data-t="${t}" data-k="${esc(k)}" data-f="to" value="${esc(x.to || '')}"></td><td><input class="in" style="min-width:420px" title="Several Cc: separate with ;" data-act="edired" data-t="${t}" data-k="${esc(k)}" data-f="cc" value="${esc(x.cc || '')}"></td><td><small>${esc(x.src || '')}${x.upd ? ' · ' + esc(x.upd) : ''}</small></td><td><button class="btn" title="Delete" data-act="edirdel" data-t="${t}" data-k="${esc(k)}">🗑</button></td></tr>`).join('')}
   </table></div></section>`;
 }
+// a tick / date click redraws the page: keep where the tables and the page were scrolled, so nothing jumps to the top
 function renderE() {
+  const ids = ['e-opscroll', 'e-dirscroll'], keep = ids.map(id => { const x = document.getElementById(id); return x && [x.scrollTop, x.scrollLeft]; });
+  const pg = [...document.querySelectorAll('*')].filter(x => x.scrollTop > 0 && x.contains(panel()) ).map(x => [x, x.scrollTop]);
+  renderE0();
+  ids.forEach((id, i) => { const x = document.getElementById(id); if (x && keep[i]) { x.scrollTop = keep[i][0]; x.scrollLeft = keep[i][1]; } });
+  pg.forEach(([x, t]) => { x.scrollTop = t; });
+}
+function renderE0() {
   const ts = [...new Set([...Object.keys(S.E.files || {}).filter(t => Object.keys(S.E.files[t]).length), ...Object.keys(S.E.sets)])];
   const setH = `<section class="card"><h3>Email Merge settings</h3><p class="hint">Folder where you will save the Excel file (Word looks for the data source here). Tokens: {MONTH} {YYYY} {YYMM} {TAG} {T}.</p>
     <label class="fld" style="display:block">Data source folder<input class="in" style="width:100%" data-act="eset" data-k="folder" value="${esc(S.setE.folder)}"></label>
@@ -2962,7 +2970,7 @@ function renderE() {
   const vis = Rall.filter(r => !q || [r.co, r.to, r.cc].join(' ').toLowerCase().includes(q)), nOn = Rall.filter(r => onOp(r.key)).length;
   h += `<section class="card"><h3>2 · Operator <span class="pill">${nOn} / ${Rall.length} dipilih</span></h3>
   <div class="row" style="gap:8px;margin:4px 0 8px;flex-wrap:wrap"><input class="search" id="e-opq" placeholder="Cari operator / email… (cth ANJUR)" value="${esc(S.eOpQ || '')}">${q ? `<button class="btn pri" data-act="eopset" data-v="vis">Pilih ${vis.length} hasil carian sahaja</button><button class="btn" data-act="eopset" data-v="add">+ Tambah hasil carian</button>` : ''}<span class="sp"></span><button class="btn" data-act="eopset" data-v="all">Pilih semua</button><button class="btn" data-act="eopset" data-v="none">Kosongkan</button></div>
-  <div class="scroll tall"><table class="t dense"><tr><th style="width:34px"></th><th>Company</th><th>EMAIL</th><th>EMAIL_CC</th>${Pall.days.map(D => `<th class="r">${esc(dmyStr(D.date))}</th>`).join('')}<th class="r">FINAL_AMOUNT</th></tr>
+  <div class="scroll tall" id="e-opscroll"><table class="t dense"><tr><th style="width:34px"></th><th>Company</th><th>EMAIL</th><th>EMAIL_CC</th>${Pall.days.map(D => `<th class="r">${esc(dmyStr(D.date))}</th>`).join('')}<th class="r">FINAL_AMOUNT</th></tr>
   ${vis.map(r => `<tr class="${r.to ? '' : 'rneg'}"${onOp(r.key) ? '' : ' style="opacity:.42"'}><td><input type="checkbox" data-act="eop" data-k="${esc(r.key)}" ${onOp(r.key) ? 'checked' : ''} aria-label="Pilih ${esc(r.co)}"></td><td><b>${esc(r.co)}</b></td><td><input class="in" style="min-width:230px" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="to" value="${esc(r.to)}"></td><td><input class="in" style="min-width:320px" title="Several Cc: separate with ;" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="cc" value="${esc(r.cc)}"></td>${r.per.map(p => `<td class="r">${p.has ? moneyHtml(Math.round(p.fin * 100)) : '<span class="z">–</span>'}</td>`).join('')}<td class="r"><b>${moneyHtml(Math.round(r.total * 100))}</b></td></tr>`).join('')}</table></div></section>`;
   const R = eRecords(P), pth = ePaths(P), miss = R.filter(r => !r.to), none = !R.length, nMail = t => typeof emEmails === 'function' ? eGroups(t).reduce((n, Q) => n + eRecords(Q).filter(r => r.to).length, 0) : 0;
   const tsOn = ts.filter(t => S.E.sets[t]);
@@ -7931,7 +7939,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v93';
+const SE_VER = 'v94';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
