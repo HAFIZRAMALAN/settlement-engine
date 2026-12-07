@@ -3841,7 +3841,7 @@ async function pvIngest(file) {
   if (z && z.sheets.some(x => /^(MSM2TPV|M1TPV|M3TPV|MPV)\s*$/.test(x.name))) { PV.last = await pvCashbookFast(z); PV.cbFile = file.name; Object.assign(chip, { ok: true, kind: 'Import CashBook (last numbers)', note: Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => o.doc).join(' · ') }); return chip; }
   const wb = await pvLoad(buf, z), names = wb.worksheets.map(w => w.name);
   if (names.some(n => /^(MSM2TPV|M1TPV|M3TPV|MPV)\s*$/.test(n))) { PV.last = pvReadCashbook(wb); PV.cbFile = file.name; Object.assign(chip, { ok: true, kind: 'Import CashBook (last numbers)', note: Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => o.doc).join(' · ') }); return chip; }
-  const ks = typeof ktmReadSum === 'function' && /KTM/i.test(file.name + ' ' + names.join(' ')) ? ktmReadSum(wb, file.name) : null;
+  const ks = typeof ktmReadSum === 'function' && /KTM|TENANG/i.test(file.name + ' ' + names.join(' ')) ? ktmReadSum(wb, file.name) : null;
   if (ks) {
     const warn = ks.sheetTot != null && ks.sheetTot !== ks.tot ? ` · rows ${fmtC(ks.tot)} ≠ TOTAL ${fmtC(ks.sheetTot)}` : '';
     ks.days.forEach(x => { const k = dKey(x.date), D = PV.ktm[k] = PV.ktm[k] || { date: x.date, files: [] };
@@ -4830,8 +4830,10 @@ async function pvKtmPdf(file, buf) {
 /* KTM PAYMENT SUMMARY.xlsx ("Bank in template KTM"): REF KTMTENG-yymmdd = sales date, REF2 = ETS / INTERCITY / OTHERS / KOMUTER,
    Amount = what is paid, Date (ddmmyyyy) = payment date — one file holds every product of the day (replaces the two revenue sharing PDFs) */
 function ktmReadSum(wb, fileName) {
-  const ws = wb.worksheets.find(w => /bank in template ktm/i.test(w.name)) || wb.worksheets[0]; if (!ws) return null;
-  const g = sheetGrid(ws).g, H = (g[0] || []).map(x => pvTxt(x).toUpperCase().replace(/\s*\(EDIT\)/, '').trim());
+  // the sheet with REF / REF2 / Amount: 'Bank in template KTM' (KTM PAYMENT SUMMARY) or 'TENANG PAYMENT' (SUPPLIER DETAILS)
+  const hdr = w => ((sheetGrid(w).g[0] || []).map(x => pvTxt(x).toUpperCase().replace(/\s*\(EDIT\)/, '').trim()));
+  const ws = wb.worksheets.find(w => /bank in template ktm|tenang payment/i.test(w.name)) || wb.worksheets.find(w => { const h = hdr(w); return h.includes('REF') && h.includes('REF2') && h.includes('AMOUNT'); }); if (!ws) return null;
+  const g = sheetGrid(ws).g, H = hdr(ws);
   const iR = H.indexOf('REF'), i2 = H.indexOf('REF2'), iD = H.indexOf('DATE'), iA = H.indexOf('AMOUNT'); if ([iR, i2, iA].some(i => i < 0)) return null;
   const days = {}; let n = 0, tot = 0, sheetTot = null;
   g.slice(1).forEach(r => {
@@ -7826,7 +7828,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v91';
+const SE_VER = 'v92';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
