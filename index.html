@@ -2947,15 +2947,7 @@ function eDirHtml() {
   ${rows.map(([k, x]) => `<tr class="${x.to ? '' : 'rneg'}"><td><b>${esc(x.co || k)}</b></td><td><input class="in" style="min-width:420px" title="Several Cc: separate with ;" data-act="edired" data-t="${t}" data-k="${esc(k)}" data-f="name" value="${esc(x.name || '')}"></td><td><input class="in" style="min-width:220px" data-act="edired" data-t="${t}" data-k="${esc(k)}" data-f="to" value="${esc(x.to || '')}"></td><td><input class="in" style="min-width:420px" title="Several Cc: separate with ;" data-act="edired" data-t="${t}" data-k="${esc(k)}" data-f="cc" value="${esc(x.cc || '')}"></td><td><small>${esc(x.src || '')}${x.upd ? ' · ' + esc(x.upd) : ''}</small></td><td><button class="btn" title="Delete" data-act="edirdel" data-t="${t}" data-k="${esc(k)}">🗑</button></td></tr>`).join('')}
   </table></div></section>`;
 }
-// a tick / date click redraws the page: keep where the tables and the page were scrolled, so nothing jumps to the top
 function renderE() {
-  const ids = ['e-opscroll', 'e-dirscroll'], keep = ids.map(id => { const x = document.getElementById(id); return x && [x.scrollTop, x.scrollLeft]; });
-  const pg = [...document.querySelectorAll('*')].filter(x => x.scrollTop > 0 && x.contains(panel()) ).map(x => [x, x.scrollTop]);
-  renderE0();
-  ids.forEach((id, i) => { const x = document.getElementById(id); if (x && keep[i]) { x.scrollTop = keep[i][0]; x.scrollLeft = keep[i][1]; } });
-  pg.forEach(([x, t]) => { x.scrollTop = t; });
-}
-function renderE0() {
   const ts = [...new Set([...Object.keys(S.E.files || {}).filter(t => Object.keys(S.E.files[t]).length), ...Object.keys(S.E.sets)])];
   const setH = `<section class="card"><h3>Email Merge settings</h3><p class="hint">Folder where you will save the Excel file (Word looks for the data source here). Tokens: {MONTH} {YYYY} {YYMM} {TAG} {T}.</p>
     <label class="fld" style="display:block">Data source folder<input class="in" style="width:100%" data-act="eset" data-k="folder" value="${esc(S.setE.folder)}"></label>
@@ -7939,7 +7931,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v94';
+const SE_VER = 'v95';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
@@ -8758,6 +8750,26 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
   const up = document.createElement('button'); up.className = 'pltop'; up.title = 'Back to top'; up.innerHTML = ico('up', 17); document.body.appendChild(up);
   up.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
   let tk = 0; window.addEventListener('scroll', () => { if (tk) return; tk = requestAnimationFrame(() => { tk = 0; up.classList.toggle('show', window.scrollY > 700); }); }, { passive: true });
+
+  /* every page: a click that redraws the page (tick, date, filter, edit) keeps the page scroll and the scroll of each table,
+     so nothing jumps back to the top. A table is known by its card title + position, per page. */
+  const SK = {}, pageKey = () => [S.tab, S.tab === 'Q' && typeof ML !== 'undefined' ? ML.page : '', S.tab === 'E' ? S.eTerm : ''].join('|');
+  const boxKey = el => {
+    const sec = el.closest('section'), h = sec && sec.querySelector('h3'), t = h ? (h.firstChild && h.firstChild.nodeType === 3 ? h.firstChild.textContent : h.textContent).trim() : '';
+    return pageKey() + '|' + (el.id || t + '#' + [...(sec || document.getElementById('panel')).querySelectorAll('.scroll')].indexOf(el));
+  };
+  document.addEventListener('scroll', e => { const el = e.target; if (!el.classList || !el.classList.contains('scroll') || !el.closest('#panel')) return; SK[boxKey(el)] = [el.scrollTop, el.scrollLeft]; }, true);
+  let winY = 0, winK = ''; window.addEventListener('scroll', () => { winY = window.scrollY; winK = pageKey(); }, { passive: true });
+  // also record right before any click / typing is handled (scroll events can lag a frame behind)
+  const snap = () => { document.querySelectorAll('#panel .scroll').forEach(el => { SK[boxKey(el)] = [el.scrollTop, el.scrollLeft]; }); winY = window.scrollY; winK = pageKey(); };
+  ['pointerdown', 'click', 'change', 'input', 'keydown'].forEach(ev => document.addEventListener(ev, snap, true));
+  EXT.load.push(async () => {
+    const P = document.getElementById('panel'); if (!P) return;
+    new MutationObserver(() => {
+      P.querySelectorAll('.scroll').forEach(el => { const v = SK[boxKey(el)]; if (v && !el.scrollTop && !el.scrollLeft) { el.scrollTop = v[0]; el.scrollLeft = v[1]; } });
+      if (winK === pageKey() && window.scrollY < winY) window.scrollTo(0, winY);
+    }).observe(P, { childList: true, subtree: true });
+  });
 
   EXT.load.push(async () => { decorate(); });
 })();
