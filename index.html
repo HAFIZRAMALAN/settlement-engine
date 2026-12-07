@@ -347,7 +347,7 @@ const S = {
   C: { report: null, tracker: null, bf: {} },
   cfg: {},                         // adjustment columns per terminal
   ledger: { KT: { entries: [], comp: [] }, MS: { entries: [], comp: [] } },
-  setB: null, setC: null, setK: null, K: { periods: {} }, setT: null, T: { days: {} }, E: { sets: {}, dir: {} }, setE: null, eTerm: 'KT',
+  setB: null, setC: null, setK: null, K: { periods: {} }, setT: null, T: { days: {} }, E: { sets: {}, dir: {}, files: {} }, eSel: {}, setE: null, eTerm: 'KT',
   tab: 'A', termTab: 'KT', projects: []
 };
 const DEF_ADJ = {
@@ -2686,7 +2686,14 @@ function eParse(wb) {
 function ingestEmailDS(file, wb, chip) {
   const P = eParse(wb); chip.module = 'E';
   if (P.error) { chip.kind = 'Daily Settlement (finished)'; chip.note = P.error; return chip; }
-  P.file = file.name; S.E.sets[P.term] = P; S.eTerm = P.term;
+  // every file is kept (a day in a later file replaces the same day of an earlier one); the file just dropped is the default pick
+  P.file = file.name; const F = S.E.files[P.term] = S.E.files[P.term] || {}; delete F[file.name]; F[file.name] = P;
+  const nm = /(\d{2})(\d{2})(\d{2})(?:\s*-\s*(?:(\d{2})(\d{2}))?(\d{2}))?(?=\D*$)/.exec(file.name.replace(/\.[^.]+$/, ''));
+  if (nm) { const a = { y: 2000 + +nm[1], m: +nm[2], d: +nm[3] }, b = nm[6] ? { y: nm[4] ? 2000 + +nm[4] : a.y, m: nm[5] ? +nm[5] : a.m, d: +nm[6] } : a;
+    if (dKey(b) < dKey(a)) b.m = b.m === 12 ? (b.y++, 1) : b.m + 1;   // 261130-02 → 30/11 – 02/12
+    P.out = P.days.filter(D => dKey(D.date) < dKey(a) || dKey(D.date) > dKey(b)).map(D => dKey(D.date));
+    P.days.filter(D => P.out.includes(dKey(D.date))).forEach(D => P.warnings.push(`${[...D.rows.values()].map(x => x.co).join(', ')}: row dated ${dmyStr(D.date)} — outside the file date ${rangeText(a, b)}, not picked (tick the day to include it)`)); }
+  S.eSel[P.term] = { days: P.days.map(D => dKey(D.date)).filter(k => !(P.out || []).includes(k)), ops: (S.eSel[P.term] || {}).ops || null }; S.eTerm = P.term; eApplySel(P.term);
   chip.ok = true; chip.kind = 'Settlement done → Email · ' + P.term; chip.date = P.days.length > 1 ? `${dmyStr(P.days[0].date)} – ${dmyStr(P.days[P.days.length - 1].date)}` : dmyStr(P.days[0].date);
   const miss = P.order.filter(k => !eAddr(P.term, k).to);
   chip.note = [...P.warnings, miss.length ? `No email: ${miss.map(k => P.names.get(k)).join(', ')}` : ''].filter(Boolean).join(' · '); chip.warn = !!chip.note;
@@ -2786,7 +2793,59 @@ function ePaths(P) {
   return { tag, folder, xlsx, docx, full: folder + '\\' + xlsx };
 }
 const eName = P => (S.setE.names || {})[P.term] || (/terminal/i.test(P.title) ? P.title : P.title + ' Bus Terminal');
-const eDateRange = P => P.days.length > 1 ? `${dmyStr(P.days[0].date)} – ${dmyStr(P.days[P.days.length - 1].date)}` : dmyStr(P.days[0].date);
+// consecutive days → "a – b"; days with gaps (picked one by one) → "a, b & c" so the email never claims a day that is not in it
+const eDayN = o => Date.UTC(o.y, o.m - 1, o.d) / 864e5;
+const eDateRange = P => { const d = P.days.map(D => D.date); if (d.length < 2) return dmyStr(d[0]); if (d.every((x, i) => !i || eDayN(x) - eDayN(d[i - 1]) === 1)) return `${dmyStr(d[0])} – ${dmyStr(d[d.length - 1])}`; const L = d.map(dmyStr); return L.slice(0, -1).join(', ') + ' & ' + L[L.length - 1]; };
+/* ---- several DAILY SETTLEMENT files of one terminal: pick the days and the operators, the rest of the page works on the pick ---- */
+function ePool(t) {
+  const days = new Map(), labels = [];
+  Object.values(S.E.files[t] || {}).forEach(P => { P.cols.slice(0, -1).forEach(c => { if (!labels.includes(c.label)) labels.push(c.label); }); P.days.forEach(D => days.set(dKey(D.date), { ...D, P })); });
+  return { days: [...days.values()].sort((a, b) => dKey(a.date) - dKey(b.date)), labels };
+}
+function eBuild(t, allOps, only) {
+  const pool = ePool(t), sel = S.eSel[t] || {}, want = new Set(only || sel.days || []), days = pool.days.filter(D => want.has(dKey(D.date)));
+  if (!days.length) return null;
+  const srcs = [...new Set(days.map(D => D.P))], P0 = srcs[srcs.length - 1];
+  const labels = [...new Set([P0, ...srcs].flatMap(P => P.cols.slice(0, -1).map(c => c.label)))];   // columns of the picked files, in the latest file's order
+  const cols = labels.map(l => ({ label: l, field: eField(l) })); cols.push({ label: P0.cols[P0.cols.length - 1].label, field: 'Final' });
+  const seen = {}; cols.forEach(c => { if (seen[c.field]) c.field += '_' + (++seen[c.field]); else seen[c.field] = 1; });
+  const ops = !allOps && sel.ops ? new Set(sel.ops) : null, names = new Map();
+  const out = days.map(D => {
+    const ix = labels.map(l => D.P.cols.findIndex(c => c.label === l)), rows = new Map();
+    D.rows.forEach((x, k) => { if (!names.has(k)) names.set(k, x.co); if (ops && !ops.has(k)) return; rows.set(k, { ...x, vals: ix.map(i => i >= 0 && i < D.P.cols.length - 1 ? x.vals[i] : 0) }); });
+    return { date: D.date, rows };
+  });
+  const order = [...names.keys()].filter(k => !ops || ops.has(k)).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  const warnings = [...new Set(srcs.flatMap(P => P.warnings.filter(w => !/\d\d\/\d\d\/\d{4}/.test(w) || days.some(D => w.includes(dmyStr(D.date))))))];
+  return { title: P0.title, dateText: P0.dateText, term: t, cols, days: out, order, names, warnings, file: srcs.map(P => P.file).join(' + ') };
+}
+// emails: one per operator for all picked days together, or (split) one per operator per source file — as sent day by day
+function eGroups(t) {
+  if (!S.E.sets[t]) return [];
+  if (!S.eSplit) return [S.E.sets[t]];
+  const on = new Set(S.eSel[t].days), G = new Map();
+  ePool(t).days.filter(D => on.has(dKey(D.date))).forEach(D => { if (!G.has(D.P)) G.set(D.P, []); G.get(D.P).push(dKey(D.date)); });
+  return [...G.values()].map(ks => eBuild(t, false, ks)).filter(Boolean);
+}
+function eApplySel(t) { const P = eBuild(t); if (P) S.E.sets[t] = P; else delete S.E.sets[t]; return P; }
+function eSelHtml(t) {
+  const pool = ePool(t), sel = S.eSel[t] || {}, on = new Set(sel.days || []), F = Object.values(S.E.files[t] || {});
+  const iso = o => `${o.y}-${pad(o.m)}-${pad(o.d)}`, pick = pool.days.filter(D => on.has(dKey(D.date)));
+  const months = [...new Set(pool.days.map(D => D.date.y * 100 + D.date.m))];
+  const btn = (v, lab, tip, cur) => `<button class="btn${cur ? ' pri' : ''}" data-act="esel" data-v="${v}"${tip ? ` title="${esc(tip)}"` : ''}>${lab}</button>`;
+  const same = ks => ks.length === on.size && ks.every(k => on.has(k));
+  return `<section class="card"><h3>1 · Tarikh <span class="pill">${on.size} / ${pool.days.length} hari dipilih</span></h3>
+  <div class="row" style="flex-wrap:wrap;gap:8px;align-items:flex-end">
+    <label class="fld">Dari<input type="date" class="in" data-act="eselrng" data-k="a" value="${pick.length ? iso(pick[0].date) : ''}" min="${pool.days.length ? iso(pool.days[0].date) : ''}" max="${pool.days.length ? iso(pool.days[pool.days.length - 1].date) : ''}"></label>
+    <label class="fld">Hingga<input type="date" class="in" data-act="eselrng" data-k="b" value="${pick.length ? iso(pick[pick.length - 1].date) : ''}" min="${pool.days.length ? iso(pool.days[0].date) : ''}" max="${pool.days.length ? iso(pool.days[pool.days.length - 1].date) : ''}"></label>
+    <span class="sp"></span>
+    ${btn('all', 'Semua hari', '', same(pool.days.map(D => dKey(D.date))))}
+    ${months.map(m => btn('m' + m, `${MONTHS[m % 100 - 1].slice(0, 3)} ${Math.floor(m / 100)}`, 'Semua hari bulan ini', same(pool.days.filter(D => D.date.y * 100 + D.date.m === m).map(D => dKey(D.date))))).join('')}
+    ${F.length > 1 ? F.map((P, i) => btn('f' + i, '📄 ' + esc(eTag(P.days)), 'Hari dalam ' + P.file, same(P.days.map(D => dKey(D.date))))).join('') : ''}
+  </div>
+  <div class="seg" style="flex-wrap:wrap;margin:10px 0 6px">${pool.days.map(D => `<button class="${on.has(dKey(D.date)) ? 'on' : ''}" data-act="eselday" data-v="${dKey(D.date)}" title="${esc(D.P.file)}"><b>${dmyStr(D.date)}</b><small>${D.rows.size} operator</small></button>`).join('')}</div>
+  <p class="hint">Klik tarikh untuk pilih / buang. Fail (${F.length}): ${F.map((P, i) => `<span class="mlc">${esc(P.file)}<button class="mlx" data-act="efrm" data-v="${i}" title="Buang fail ini">×</button></span>`).join(' ')}${F.length > 1 ? ' · tarikh yang sama dalam dua fail → fail yang terakhir di-drop dipakai' : ''}</p></section>`;
+}
 
 async function genEmailXlsx(P) {
   const R = eRecords(P), n = P.days.length, styled = n > 1, wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('EMAIL');
@@ -2889,22 +2948,32 @@ function eDirHtml() {
   </table></div></section>`;
 }
 function renderE() {
-  const ts = Object.keys(S.E.sets);
+  const ts = [...new Set([...Object.keys(S.E.files || {}).filter(t => Object.keys(S.E.files[t]).length), ...Object.keys(S.E.sets)])];
   const setH = `<section class="card"><h3>Email Merge settings</h3><p class="hint">Folder where you will save the Excel file (Word looks for the data source here). Tokens: {MONTH} {YYYY} {YYMM} {TAG} {T}.</p>
     <label class="fld" style="display:block">Data source folder<input class="in" style="width:100%" data-act="eset" data-k="folder" value="${esc(S.setE.folder)}"></label>
     <div class="row">${['KT', 'MS'].map(t => `<label class="fld">Terminal name ${t}<input class="in" style="min-width:280px" data-act="eset" data-k="names.${t}" value="${esc(S.setE.names[t] || '')}"></label>`).join('')}</div></section>`;
   if (!ts.length) { panel().innerHTML = empty('Drop the finished DAILY SETTLEMENT (KT / MS) above', 'Any number of days (1, 2, 3, 5…) and extra columns follow the Excel header. Drop Bus Operators Summary.xlsx to update the email directory.') + eDirHtml() + setH; return; }
-  if (!S.E.sets[S.eTerm]) S.eTerm = ts[0];
-  const P = S.E.sets[S.eTerm], R = eRecords(P), pth = ePaths(P), miss = R.filter(r => !r.to);
-  let h = `<div class="seg">${ts.map(t => `<button class="${t === S.eTerm ? 'on' : ''}" data-act="eterm" data-v="${t}"><b>${t}</b> <small>${esc(eDateRange(S.E.sets[t]))}</small></button>`).join('')}</div>`;
-  h += `<section class="card"><h3>${esc(eName(P))} <span class="pill">${P.days.length} days · ${R.length} companies · ${P.cols.length} columns</span></h3><p class="muted">${esc(P.file)}</p>
+  if (!ts.includes(S.eTerm)) S.eTerm = ts[0];
+  let h = `<div class="seg">${ts.map(t => `<button class="${t === S.eTerm ? 'on' : ''}" data-act="eterm" data-v="${t}"><b>${t}</b> <small>${S.E.sets[t] ? esc(eDateRange(S.E.sets[t])) : 'tiada tarikh dipilih'}</small></button>`).join('')}</div>`;
+  h += eSelHtml(S.eTerm);
+  const P = S.E.sets[S.eTerm];
+  if (!P) { panel().innerHTML = h + empty('Pilih sekurang-kurangnya satu tarikh', 'Klik tarikh di atas, atau Semua hari / bulan.') + eDirHtml() + setH; return; }
+  const Pall = eBuild(S.eTerm, true), Rall = eRecords(Pall), sel = S.eSel[S.eTerm], onOp = k => !sel.ops || sel.ops.includes(k), q = (S.eOpQ || '').toLowerCase();
+  const vis = Rall.filter(r => !q || [r.co, r.to, r.cc].join(' ').toLowerCase().includes(q)), nOn = Rall.filter(r => onOp(r.key)).length;
+  h += `<section class="card"><h3>2 · Operator <span class="pill">${nOn} / ${Rall.length} dipilih</span></h3>
+  <div class="row" style="gap:8px;margin:4px 0 8px;flex-wrap:wrap"><input class="search" id="e-opq" placeholder="Cari operator / email… (cth ANJUR)" value="${esc(S.eOpQ || '')}">${q ? `<button class="btn pri" data-act="eopset" data-v="vis">Pilih ${vis.length} hasil carian sahaja</button><button class="btn" data-act="eopset" data-v="add">+ Tambah hasil carian</button>` : ''}<span class="sp"></span><button class="btn" data-act="eopset" data-v="all">Pilih semua</button><button class="btn" data-act="eopset" data-v="none">Kosongkan</button></div>
+  <div class="scroll tall"><table class="t dense"><tr><th style="width:34px"></th><th>Company</th><th>EMAIL</th><th>EMAIL_CC</th>${Pall.days.map(D => `<th class="r">${esc(dmyStr(D.date))}</th>`).join('')}<th class="r">FINAL_AMOUNT</th></tr>
+  ${vis.map(r => `<tr class="${r.to ? '' : 'rneg'}"${onOp(r.key) ? '' : ' style="opacity:.42"'}><td><input type="checkbox" data-act="eop" data-k="${esc(r.key)}" ${onOp(r.key) ? 'checked' : ''} aria-label="Pilih ${esc(r.co)}"></td><td><b>${esc(r.co)}</b></td><td><input class="in" style="min-width:230px" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="to" value="${esc(r.to)}"></td><td><input class="in" style="min-width:320px" title="Several Cc: separate with ;" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="cc" value="${esc(r.cc)}"></td>${r.per.map(p => `<td class="r">${p.has ? moneyHtml(Math.round(p.fin * 100)) : '<span class="z">–</span>'}</td>`).join('')}<td class="r"><b>${moneyHtml(Math.round(r.total * 100))}</b></td></tr>`).join('')}</table></div></section>`;
+  const R = eRecords(P), pth = ePaths(P), miss = R.filter(r => !r.to), none = !R.length, nMail = t => typeof emEmails === 'function' ? eGroups(t).reduce((n, Q) => n + eRecords(Q).filter(r => r.to).length, 0) : 0;
+  const tsOn = ts.filter(t => S.E.sets[t]);
+  const modeH = `<div class="seg" style="flex-wrap:wrap;margin:10px 0 4px"><button class="${S.eSplit ? '' : 'on'}" data-act="esplit" data-v="0"><b>Gabung</b><small>1 email / operator untuk semua tarikh dipilih</small></button><button class="${S.eSplit ? 'on' : ''}" data-act="esplit" data-v="1"><b>Ikut fail</b><small>1 email / operator / fail (macam hantar harian)</small></button></div>
+  <p class="hint">Akan dibuat: <b>${nMail(P.term)}</b> email ${esc(P.term)}${tsOn.length > 1 ? ` · semua terminal: <b>${tsOn.reduce((n, t) => n + nMail(t), 0)}</b> (${tsOn.map(t => `${t} ${nMail(t)}`).join(' · ')})` : ''}. Operator tanpa EMAIL tidak dibuat.</p>`;
+  h += `<section class="card"><h3>3 · Hantar — ${esc(eName(P))} <span class="pill">${P.days.length} days · ${R.length} companies · ${P.cols.length} columns</span></h3><p class="muted">${esc(P.file)}</p>
   <div class="stats">${stat('Date', esc(eDateRange(P)))}${stat('FINAL AMOUNT (all)', fmtC(Math.round(R.reduce((a, r) => a + r.total, 0) * 100)), 'hl')}${stat('No email', miss.length, miss.length ? 'bad' : '')}</div>
   <p class="hint">Columns (Excel header → Word field): ${P.cols.map(c => `<code>${esc(c.label)}</code> → <code>${esc(c.field)}</code>`).join(' · ')}</p>
   ${chkHtml([...P.warnings.map(w => ({ ok: false, label: w })), { ok: !miss.length, label: miss.length ? `No email for ${miss.map(r => r.co).join(', ')} — fill in below (saved straight to the directory)` : 'Every company has an email' }, { level: 'info', label: 'Data source Word', detail: pth.full }])}
-  <div class="actions"><button class="btn pri" data-act="edl" data-v="X">⬇ ${esc(pth.xlsx)}</button><button class="btn pri" data-act="edl" data-v="W">⬇ ${esc(pth.docx)}</button><button class="btn" data-act="edl" data-v="Z">⬇ ZIP kedua-dua</button><button class="btn ok" data-act="eoutlook" title="One email per operator straight into Outlook: To = EMAIL, Cc = EMAIL_CC (PIC) + the fixed Cc — Word mail merge cannot Cc">📨 Emails in Outlook (To + Cc PIC)</button>${ts.length > 1 ? '<button class="btn" data-act="edl" data-v="ALL">ZIP all terminals</button>' : ''}</div>
+  ${modeH}${none ? '<p class="banner">Tiada operator dipilih — tick sekurang-kurangnya satu di atas.</p>' : ''}<div class="actions"${none ? ' style="pointer-events:none;opacity:.45"' : ''}><button class="btn pri" data-act="edl" data-v="X">⬇ ${esc(pth.xlsx)}</button><button class="btn pri" data-act="edl" data-v="W">⬇ ${esc(pth.docx)}</button><button class="btn" data-act="edl" data-v="Z">⬇ ZIP kedua-dua</button><button class="btn ok" data-act="eoutlook" title="One email per operator straight into Outlook: To = EMAIL, Cc = EMAIL_CC (PIC) + the fixed Cc — Word mail merge cannot Cc">📨 Emails in Outlook — ${esc(P.term)}</button>${tsOn.length > 1 ? `<button class="btn ok" data-act="eoutlook" data-v="all" title="Every terminal with days picked (${tsOn.join(', ')}), same mode">📨 Semua terminal (${tsOn.join(' + ')})</button>` : ''}${ts.length > 1 ? '<button class="btn" data-act="edl" data-v="ALL">ZIP all terminals</button>' : ''}</div>
   <p class="hint"><b>Need Cc (operator PIC)?</b> Use <b>📨 Emails in Outlook</b>: one email per operator, To = EMAIL, Cc = EMAIL_CC (operator PIC) + everyone here: ${typeof emCcHtml === 'function' ? emCcHtml() : ''} Fill the PIC in the EMAIL_CC column below (kept in the directory). Word mail merge (below) can only fill To.</p><p class="hint">Save both files in the folder above → open the .docx → <i>Yes</i> on the SQL prompt → Finish &amp; Merge → Send Email Messages (To: EMAIL, Subject already filled, HTML format).</p></section>`;
-  h += `<section class="card"><h3>Penerima <span class="pill">${R.length}</span></h3><div class="scroll tall"><table class="t dense"><tr><th>Company</th><th>EMAIL</th><th>EMAIL_CC</th>${P.days.map(D => `<th class="r">${esc(dmyStr(D.date))}</th>`).join('')}<th class="r">FINAL_AMOUNT</th></tr>
-  ${R.map(r => `<tr class="${r.to ? '' : 'rneg'}"><td><b>${esc(r.co)}</b></td><td><input class="in" style="min-width:230px" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="to" value="${esc(r.to)}"></td><td><input class="in" style="min-width:420px" title="Several Cc: separate with ;" data-act="edired" data-t="${P.term}" data-k="${esc(r.key)}" data-co="${esc(r.co)}" data-f="cc" value="${esc(r.cc)}"></td>${r.per.map(p => `<td class="r">${p.has ? moneyHtml(Math.round(p.fin * 100)) : '<span class="z">–</span>'}</td>`).join('')}<td class="r"><b>${moneyHtml(Math.round(r.total * 100))}</b></td></tr>`).join('')}</table></div></section>`;
   panel().innerHTML = h + eDirHtml() + setH;
 }
 async function downloadE(v) {
@@ -2921,6 +2990,21 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act;
   if (a === 'edl') downloadE(b.dataset.v);
   else if (a === 'eterm') { S.eTerm = b.dataset.v; renderE(); }
+  else if (a === 'esplit') { S.eSplit = b.dataset.v === '1'; renderE(); }
+  else if (a === 'eselday' || a === 'esel' || a === 'efrm' || a === 'eopset' || a === 'eop') {
+    const t = S.eTerm, sel = S.eSel[t] = S.eSel[t] || { days: [], ops: null }, pool = ePool(t), v = b.dataset.v;
+    if (a === 'eselday') { const k = +v, i = sel.days.indexOf(k); if (i >= 0) sel.days.splice(i, 1); else sel.days.push(k); }
+    else if (a === 'esel') sel.days = pool.days.filter(D => v === 'all' || (v[0] === 'm' && D.date.y * 100 + D.date.m === +v.slice(1)) || (v[0] === 'f' && D.P === Object.values(S.E.files[t])[+v.slice(1)])).map(D => dKey(D.date));
+    else if (a === 'efrm') { const n = Object.keys(S.E.files[t])[+v]; if (!confirm(`Buang ${n} dari senarai?`)) return; delete S.E.files[t][n]; const left = new Set(ePool(t).days.map(D => dKey(D.date))); sel.days = sel.days.filter(k => left.has(k)); }
+    else {
+      const P = eBuild(t, true), all = P ? P.order : [], q = (S.eOpQ || '').toLowerCase(), vis = all.filter(k => { const r = eAddr(t, k); return !q || [P.names.get(k), r.to, r.cc].join(' ').toLowerCase().includes(q); });
+      let on = sel.ops ? [...sel.ops] : [...all];
+      if (a === 'eop') { const k = b.dataset.k; on = b.checked ? [...new Set([...on, k])] : on.filter(x => x !== k); }
+      else if (v === 'all') on = null; else if (v === 'none') on = []; else if (v === 'vis') on = vis; else if (v === 'add') on = [...new Set([...on, ...vis])];
+      sel.ops = on && all.every(k => on.includes(k)) && on.length >= all.length ? null : on;
+    }
+    eApplySel(t); renderE();
+  }
   else if (a === 'edirt') { S.eDirT = b.dataset.v; renderE(); }
   else if (a === 'edirlogx') { S.E.dirLog = null; await DB.set('emailDirLog', null); renderE(); }
   else if (a === 'edirx') saveBlob(`EMAIL_DIR_${new Date().toISOString().slice(0, 10)}.xlsx`, await genDirXlsx());
@@ -2933,13 +3017,18 @@ document.addEventListener('click', async e => {
     D[norm(co)] = { co, name, to, cc, src: 'manual', upd: eToday() }; await eSaveDir(); toast(`${co} added to the directory ${t}`); renderE();
   }
 });
-document.addEventListener('input', e => { if (e.target.id === 'e-dirq') { S.eDirQ = e.target.value; const pos = e.target.selectionStart; renderE(); const q = $('#e-dirq'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } } });
+document.addEventListener('input', e => { if (e.target.id === 'e-opq') { S.eOpQ = e.target.value; const pos = e.target.selectionStart; renderE(); const q = $('#e-opq'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } return; } if (e.target.id === 'e-dirq') { S.eDirQ = e.target.value; const pos = e.target.selectionStart; renderE(); const q = $('#e-dirq'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } } });
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.dataset.act === 'edired') {
     const tt = t.dataset.t, k = t.dataset.k, f = t.dataset.f, v = clean(t.value);
     if ((f === 'to' || f === 'cc') && v && !/@/.test(v)) { toast('Invalid email: ' + v, 'bad'); return; }
     const D = S.E.dir[tt] = S.E.dir[tt] || {}; D[k] = { co: t.dataset.co || k, ...(D[k] || {}), [f]: v, src: 'manual', upd: eToday() }; await eSaveDir(); renderE();
+  }
+  if (t.dataset.act === 'eselrng') {
+    const sel = S.eSel[S.eTerm], a = $('[data-act="eselrng"][data-k="a"]').value, b2 = $('[data-act="eselrng"][data-k="b"]').value, k = v => v ? +v.replace(/-/g, '') : null;
+    const lo = k(a), hi = k(b2); if (lo == null || hi == null) return;
+    sel.days = ePool(S.eTerm).days.map(D => dKey(D.date)).filter(x => x >= Math.min(lo, hi) && x <= Math.max(lo, hi)); eApplySel(S.eTerm); renderE();
   }
   if (t.dataset.act === 'eset') { const k = t.dataset.k; if (k.startsWith('names.')) S.setE.names[k.slice(6)] = clean(t.value); else S.setE[k] = t.value.trim(); await DB.set('setE', S.setE); renderE(); }
 });
@@ -3844,10 +3933,10 @@ async function pvIngest(file) {
   const ks = typeof ktmReadSum === 'function' && /KTM|TENANG/i.test(file.name + ' ' + names.join(' ')) ? ktmReadSum(wb, file.name) : null;
   if (ks) {
     const warn = ks.sheetTot != null && ks.sheetTot !== ks.tot ? ` · rows ${fmtC(ks.tot)} ≠ TOTAL ${fmtC(ks.sheetTot)}` : '';
-    ks.days.forEach(x => { const k = dKey(x.date), D = PV.ktm[k] = PV.ktm[k] || { date: x.date, files: [] };
+    ks.days.forEach(x => { const k = x.ref ? 'R' + x.ref : dKey(x.date), D = PV.ktm[k] = PV.ktm[k] || (x.ref ? { date: x.date, to: x.to, ref: x.ref, files: [] } : { date: x.date, files: [] });
       KTM_PRODS.forEach(p => { if (x[p] == null) return; if (D[p] != null && !D.sum && D[p] !== x[p]) D.warn = `${p}: payment summary ${fmtC(x[p])} vs revenue sharing PDF ${fmtC(D[p])} — the summary is used`; D[p] = x[p]; });
       D.sum = true; D.pay = x.pay; if (warn) D.warn = 'KTM PAYMENT SUMMARY' + warn; if (!D.files.includes(file.name)) D.files.push(file.name); });
-    Object.assign(chip, { ok: true, kind: 'PV · KTM (payment summary)', date: ks.days.map(d => dmyStr(d.date)).join(', '), note: `${ks.days.length} day(s) · ${fmtC(ks.tot)}${warn}` }); return chip;
+    Object.assign(chip, { ok: true, kind: 'PV · KTM (payment summary)', date: ks.days.map(d => d.to ? rangeText(d.date, d.to) : dmyStr(d.date)).join(', '), note: `${ks.days.length} day(s) · ${fmtC(ks.tot)}${warn}` }); return chip;
   }
   const tm = pvReadTbsML(wb, file.name);
   if (tm) { PV.tbs = PV.tbs || {}; PV.tbs[`${dKey(tm.from)}|${dKey(tm.to)}`] = tm; Object.assign(chip, { ok: true, kind: 'PV · TBS (sales masterlist)', date: rangeText(tm.from, tm.to), note: `Kiosk ${fmtC(tm.k ? tm.k.net : 0)} · Online ${fmtC(tm.o ? tm.o.net : 0)}` }); return chip; }
@@ -4445,7 +4534,7 @@ function emBody(P, r) {
   const name = eName(P), rng = eDateRange(P), cols = P.cols, K = cols.length;
   const bd = 'border:1px solid #9DB3C2', td = `${bd};padding:6px 8px;${EM_F};font-size:10pt;color:#000`, th = `${bd};padding:22px 8px;${EM_F};font-size:9pt;font-weight:bold;color:#fff;background:#0F2B3D;text-align:center;vertical-align:middle`;
   const fin = 'background:#E9F7FA';
-  const rows = r.per.map((p, i) => `<tr><td style="${td};text-align:center">${i + 1}</td><td style="${td};text-align:center">${esc(p.date)}</td><td style="${td};text-align:center">${esc(p.co)}</td>`
+  const rows = (r.per.some(p => p.has) ? r.per.filter(p => p.has) : r.per).map((p, i) => `<tr><td style="${td};text-align:center">${i + 1}</td><td style="${td};text-align:center">${esc(p.date)}</td><td style="${td};text-align:center">${esc(p.co)}</td>`
     + cols.map((c, j) => `<td style="${td};text-align:right${j === K - 1 ? ';' + fin : ''}">${emM(j < K - 1 ? p.vals[j] : p.fin)}</td>`).join('') + '</tr>').join('');
   const g = 'color:#667884';
   return `<div style="${EM_F};font-size:11pt;color:#000">
@@ -4470,7 +4559,7 @@ let emSigOrig = null;
 function emEmails(P) {
   const C = emCfg(), name = eName(P), rng = eDateRange(P);
   return eRecords(P).filter(r => r.to).map(r => {
-    const key = `EMERGE:${P.term}:${r.key}`; ML.edit[key] = emBody(P, r);
+    const key = `EMERGE:${P.term}:${eTag(P.days)}:${r.key}`; ML.edit[key] = emBody(P, r);
     const cc = mlRcpt([r.cc, C.cc].filter(Boolean).join('; ').replace(/,/g, ';')).filter((x, i, a) => !x.email || a.findIndex(y => (y.email || '').toLowerCase() === x.email.toLowerCase()) === i);
     return { id: 'EMERGE', key, title: r.co, to: mlRcpt(String(r.to).replace(/,/g, ';')), cc, subject: `Daily Settlement for ${name} for the date of ${rng}`, text: '', sig: 'EMERGE', att: [] };
   });
@@ -4489,10 +4578,10 @@ function emCcHtml() {
     const x = e.target.closest('[data-act="emccx"]');
     if (x) { const L = mlRcpt(emCfg().cc || ''); L.splice(+x.dataset.i, 1); emCfg().cc = mlRcStr(L); await mlSave(); renderE(); return; }
     const b = e.target.closest('[data-act="eoutlook"]'); if (!b) return;
-    const P = S.E.sets[S.eTerm]; if (!P) return;
-    const L = emEmails(P), noCc = L.filter(m => !m.cc.some(r => r.email && !/finance\.nssit@/i.test(r.email))).length;
+    const Ps = (b.dataset.v === 'all' ? Object.keys(S.E.sets) : [S.eTerm]).flatMap(eGroups); if (!Ps.length) return;
+    const L = Ps.flatMap(emEmails), noCc = L.filter(m => !m.cc.some(r => r.email && !/finance\.nssit@/i.test(r.email))).length;
     if (!L.length) { toast('No operator has an email yet — fill EMAIL below', 'bad'); return; }
-    if (!confirm(`${L.length} emails (one per operator) into Outlook with method "${mlModeDef()[1]}".\nTo = EMAIL · Cc = EMAIL_CC (PIC) + ${mlRcpt(emCfg().cc || '').map(r => r.name || r.email).join(', ') || '—'}${noCc ? `\n(${noCc} operators have no PIC in EMAIL_CC)` : ''}\n\nNothing is sent — you press Send in Outlook. Continue?`)) return;
+    if (!confirm(`${L.length} emails (${S.eSplit ? 'one per operator per file' : 'one per operator'} · ${[...new Set(Ps.map(P => P.term + ' ' + eDateRange(P)))].join(' · ')}) into Outlook with method "${mlModeDef()[1]}".\nTo = EMAIL · Cc = EMAIL_CC (PIC) + ${mlRcpt(emCfg().cc || '').map(r => r.name || r.email).join(', ') || '—'}${noCc ? `\n(${noCc} operators have no PIC in EMAIL_CC)` : ''}\n\nNothing is sent — you press Send in Outlook. Continue?`)) return;
     await mlOpen(L);
   });
   document.addEventListener('change', async e => {
@@ -4751,8 +4840,8 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
    and insurance; KOMUTER PDF: Total Payable − charges). 25/11/2026: 1,367,203.84 · 88,777.43 · 216,323.19 · 113,454.17 = your RCGEN. */
 const KTM_RC = {"head": "00|MYNSSITSOL|KTM TICKETING||B||||||||||||||||||||||||", "l1": "01|IT|Domestic Payments (MY)||17112023|||KTM-231115 KOMUTER UTARA|||MYR|93.19|Y|MYR|562666060244|514012000678|||Y|KERETAPI TANAH MELAYU BHD - KOMUTER|||||||225943T||||||||||MBBEMYKL|||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||01|||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||", "l2": "02|PA|KTM-231115 KOMUTER UTARA|shahrulsyazrin@ktmb.com.my|||KTM-231115 KOMUTER UTARA|||||||93.19|||||||finance@nssit.com.my|hazamy@ktmb.com.my||||||||||||||||||", "trailN": 30};
 const KTM_BEN = { acc: '550516140432', id: '280515D', bank: 'MBBEMYKL', mail: 'afwani@tenangcapital.com', cc: 'suraini@tenangcapital.com', from: 'finance@nssit.com.my', debit: '562666060244',
-  name: { ETS: 'TENANG CAPITAL BERHAD - ETS', INTERCITY: 'TENANG CAPITAL BERHAD - INTERCITY', OTHERS: 'TENANG CAPITAL BERHAD - ETS', KOMUTER: 'TENANG CAPITAL BERHAD - KOMUTER' } };
-const KTM_PRODS = ['ETS', 'INTERCITY', 'OTHERS', 'KOMUTER'];
+  name: { ETS: 'TENANG CAPITAL BERHAD - ETS', INTERCITY: 'TENANG CAPITAL BERHAD - INTERCITY', OTHERS: 'TENANG CAPITAL BERHAD - ETS', KOMUTER: 'TENANG CAPITAL BERHAD - KOMUTER', 'KOMUTER UTARA': 'TENANG CAPITAL BERHAD - KOMUTER UTARA' } };
+const KTM_PRODS = ['ETS', 'INTERCITY', 'OTHERS', 'KOMUTER', 'KOMUTER UTARA'];
 PV_DEF.KTM = { label: 'KTM (Tenang Capital)', series: 'MPV', payee: 'TENANG CAPITAL BERHAD', proj: 'KTM', acc: '325-K001', contra: '', temp: '325-TM02', pm: 'MAYBANK - PUTRA INDA', by: 'IBG', bc: 0, float: 2, accD: 'KTM STATION [TCT APP]', tempD: 'TEMPORARY CONTROL ACCOUNT [KTM]' };
 if (!PV_ORDER.includes('KTM')) PV_ORDER.push('KTM');
 if (!PV_GRPS.some(g => g[0] === 'KTM')) PV_GRPS.splice(PV_GRPS.findIndex(g => g[0] === 'SET'), 0, ['KTM', 'KTM']);
@@ -4801,14 +4890,14 @@ async function ktmReadRS(buf, fileName) {
   const title = pages.flat().map(i => i.t).join(' ');
   if (!/Revenue Sharing Report/i.test(title)) return null;
   const dm = /Date\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})/.exec(title), date = dm ? anyDate(dm[1]) : null; if (!date) return null;
-  const kom = /Revenue Sharing Report \(Komuter\)/i.test(title);
+  const kom = /Revenue Sharing Report \(Komuter\)/i.test(title), ku = kom && /UTARA/i.test(fileName);
   // the summary table: page holding "Total Payable Amount"; the result is the lowest "Total:" row under it
   const pg = pages.find(p => p.some(i => /^Total Payable Amount/i.test(i.t))); if (!pg) return null;
   const top = pg.find(i => /^Total Payable Amount/i.test(i.t)).y, tots = pg.filter(i => /^Total\s*:?$/i.test(i.t) && i.y < top + 1);
   if (!tots.length) return null;
   const tl = tots.sort((a, b) => a.y - b.y)[0];   // PDF y grows upwards → lowest = smallest y
   const nums = pg.filter(i => ktmNum(i.t) != null && Math.abs(i.y - tl.y) < 9 && i.x > tl.x);
-  if (kom) { const n = nums.sort((a, b) => Math.abs(a.y - tl.y) - Math.abs(b.y - tl.y))[0]; return n ? { kind: 'KOMUTER', date, file: fileName, KOMUTER: ktmNum(n.t) } : null; }
+  if (kom) { const n = nums.sort((a, b) => Math.abs(a.y - tl.y) - Math.abs(b.y - tl.y))[0]; return n ? (ku ? { kind: 'KOMUTER UTARA', date, file: fileName, 'KOMUTER UTARA': ktmNum(n.t) } : { kind: 'KOMUTER', date, file: fileName, KOMUTER: ktmNum(n.t) }) : null; }
   // the "Total:" row holds 4 amounts left to right: ETS · Intercity · Others · TOTAL (the ETS header is not stored as text)
   const row = nums.filter(n => Math.abs(n.y - tl.y) < 2).sort((a, b) => a.x - b.x).map(n => ktmNum(n.t));
   if (row.length < 3) return null;
@@ -4822,9 +4911,9 @@ async function pvKtmPdf(file, buf) {
   let r = null; try { r = await ktmReadRS(buf, file.name); } catch (e) { console.error(e); }
   if (!r) { chip.note = 'Summary "Total:" row not found in the PDF'; return chip; }
   const k = dKey(r.date), D = PV.ktm[k] = PV.ktm[k] || { date: r.date, files: [] };
-  if (r.kind === 'ETS') Object.assign(D, { ETS: r.ETS, INTERCITY: r.INTERCITY, OTHERS: r.OTHERS, warn: r.warn }); else D.KOMUTER = r.KOMUTER;
+  if (r.kind === 'ETS') Object.assign(D, { ETS: r.ETS, INTERCITY: r.INTERCITY, OTHERS: r.OTHERS, warn: r.warn }); else D[r.kind] = r[r.kind];
   if (!D.files.includes(file.name)) D.files.push(file.name);
-  Object.assign(chip, { ok: true, kind: `PV · KTM ${r.kind === 'ETS' ? 'ETS / Intercity / Others' : 'Komuter'}`, date: dmyStr(r.date), note: r.kind === 'ETS' ? `ETS ${fmtC(r.ETS)} · Intercity ${fmtC(r.INTERCITY)} · Others ${fmtC(r.OTHERS)}` : `Komuter ${fmtC(r.KOMUTER)}` });
+  Object.assign(chip, { ok: true, kind: `PV · KTM ${r.kind === 'ETS' ? 'ETS / Intercity / Others' : r.kind === 'KOMUTER' ? 'Komuter' : 'Komuter Utara'}`, date: dmyStr(r.date), note: r.kind === 'ETS' ? `ETS ${fmtC(r.ETS)} · Intercity ${fmtC(r.INTERCITY)} · Others ${fmtC(r.OTHERS)}` : `${r.kind === 'KOMUTER' ? 'Komuter' : 'Komuter Utara'} ${fmtC(r[r.kind])}` });
   return chip;
 }
 /* KTM PAYMENT SUMMARY.xlsx ("Bank in template KTM"): REF KTMTENG-yymmdd = sales date, REF2 = ETS / INTERCITY / OTHERS / KOMUTER,
@@ -4838,40 +4927,44 @@ function ktmReadSum(wb, fileName) {
   const days = {}; let n = 0, tot = 0, sheetTot = null;
   g.slice(1).forEach(r => {
     if (/^TOTAL$/i.test(pvTxt(r[iA - 1]))) { sheetTot = cents(r[iA]); return; }
-    const m = /^KTMTENG-(\d{2})(\d{2})(\d{2})$/i.exec(pvTxt(r[iR])), p = pvTxt(r[i2]).toUpperCase(); if (!m || !KTM_PRODS.includes(p)) return;
-    const date = { y: 2000 + +m[1], m: +m[2], d: +m[3] }, k = dKey(date), D = days[k] = days[k] || { date, pay: null };
+    const ref = pvTxt(r[iR]).trim(), p = pvTxt(r[i2]).toUpperCase().replace(/\s+/g, ' ').trim(), m = /^KTMTENG-(\d{2})(\d{2})(\d{2})$/i.exec(ref), ku = /^KTMTENG-KU(\d{2})(\d{2})(\d{2})\s*-\s*(\d{1,2})$/i.exec(ref);
+    if (!(m || ku) || !KTM_PRODS.includes(p)) return;
+    // KU catch-up rows (KOMUTER UTARA AMEND): KTMTENG-KU261130 - 16 = sales 16/11/2026 - 30/11/2026, one amount for the range
+    const date = m ? { y: 2000 + +m[1], m: +m[2], d: +m[3] } : { y: 2000 + +ku[1], m: +ku[2], d: +ku[4] }, to = ku ? { y: 2000 + +ku[1], m: +ku[2], d: +ku[3] } : null;
+    const k = ku ? 'R' + ref : dKey(date), D = days[k] = days[k] || (ku ? { date, to, ref, pay: null } : { date, pay: null });
     const pd = /^(\d{2})(\d{2})(\d{4})$/.exec(pvTxt(r[iD]).padStart(8, '0')); if (pd) D.pay = { y: +pd[3], m: +pd[2], d: +pd[1] };
     if (D[p] != null) D[p] += cents(r[iA]); else D[p] = cents(r[iA]); n++; tot += cents(r[iA]);
   });
-  return n ? { days: Object.values(days), file: fileName, tot, sheetTot } : null;
+  return n ? { days: Object.values(days).sort((a, b) => dKey(a.date) - dKey(b.date)), file: fileName, tot, sheetTot } : null;
 }
 // one MPV per run of consecutive days (a weekend is paid together, like MPV01/2611 = 30/10 - 01/11)
 function pvKtmVouchers() {
   if (PV.only) return [];   // no posted KTM month-end journal to copy yet
-  const P = pvP('KTM'), ds = Object.values(PV.ktm || {}).sort((a, b) => dKey(a.date) - dKey(b.date)), runs = [];
-  ds.forEach(d => { const L = runs[runs.length - 1]; if (L && dKey(pvNext(L[L.length - 1].date)) === dKey(d.date)) L.push(d); else runs.push([d]); });
+  const P = pvP('KTM'), ds = Object.values(PV.ktm || {}).sort((a, b) => dKey(a.date) - dKey(b.date) || (a.to ? -1 : 1)), runs = [], end = L => L.reduce((e, d) => dKey(d.to || d.date) > dKey(e) ? (d.to || d.date) : e, L[0].date);
+  ds.forEach(d => { const L = runs[runs.length - 1]; if (L && dKey(d.date) <= dKey(pvNext(end(L)))) L.push(d); else runs.push([d]); });
   return runs.map(days => {
-    const from = days[0].date, to = days[days.length - 1].date, lines = [], warn = [];
+    const from = days[0].date, to = end(days), lines = [], warn = [];
     days.forEach(d => {
       const prev = pvMk(d.date) < pvCut(to, P), acc = prev ? P.temp : P.acc, accD = prev ? P.tempD : P.accD;
-      KTM_PRODS.forEach(p => { if (d[p] != null) lines.push(pvL(acc, `SALES [${dmyStr(d.date)}] - ${p}`, d[p], accD)); });
+      KTM_PRODS.forEach(p => { if (d[p] != null) lines.push(pvL(acc, `SALES [${d.to ? rangeText(d.date, d.to) : dmyStr(d.date)}] - ${p}`, d[p], accD)); });
+      if (d.to) return;   // a KU catch-up range has no ETS / Komuter of its own
       if (d.ETS == null) warn.push(`${dmyStr(d.date)}: ETS / Intercity / Others not loaded (KTM PAYMENT SUMMARY.xlsx or RevenueSharingReportPdf ETS)`);
       if (d.KOMUTER == null) warn.push(`${dmyStr(d.date)}: Komuter not loaded (KTM PAYMENT SUMMARY.xlsx or RevenueSharingReportPdf KOMUTER)`);
       if (d.warn) warn.push(`${dmyStr(d.date)}: ${d.warn}`);
     });
     const tot = lines.reduce((a, l) => a + l.amtC, 0);
-    return { key: `ktm|${dmyStr(from)}|${dmyStr(to)}`, grp: 'KTM', series: P.series, payee: P.payee, desc: `SALES [${rangeText(from, to)}] - KTM/ETS/INTERCITY/OTHERS`, from, to, lines, P, srcBank: tot, srcLbl: days.some(d => d.sum) ? 'KTM PAYMENT SUMMARY' : 'Revenue sharing reports', file: [...new Set(days.flatMap(d => d.files))].join(' + '), warn, ktmDays: days, payDate: days[days.length - 1].pay || null };
+    return { key: `ktm|${dmyStr(from)}|${dmyStr(to)}`, grp: 'KTM', series: P.series, payee: P.payee, desc: `SALES [${(dd => dd.length ? rangeText(dd[0].date, dd[dd.length - 1].date) : rangeText(from, to))(days.filter(d => !d.to))}] - KTM/ETS/INTERCITY/OTHERS${days.some(d => d['KOMUTER UTARA'] != null) ? '/KOMUTER UTARA' : ''}`, from, to, lines, P, srcBank: tot, srcLbl: days.some(d => d.sum) ? 'KTM PAYMENT SUMMARY' : 'Revenue sharing reports', file: [...new Set(days.flatMap(d => d.files))].join(' + '), warn, ktmDays: days, payDate: (days.find(d => d.pay) || {}).pay || null };
   });
 }
 /* RCgen (Maybank bulk payment .txt — same layout and hash as your KTM RCgen file): per day ETS · INTERCITY · OTHERS · KOMUTER,
    value date = the voucher's payment date, reference KTMTENG-<yymmdd of the sales day> <product> */
 function ktmRcgen(vs) {
   const T = KTM_RC, recs = [];
-  vs.forEach(v => (v.ktmDays || []).forEach(d => KTM_PRODS.forEach(p => { if (d[p] > 0) recs.push({ p, amt: d[p], day: d.date, pay: v.date }); })));
+  vs.forEach(v => (v.ktmDays || []).forEach(d => KTM_PRODS.forEach(p => { if (d[p] > 0) recs.push({ p, amt: d[p], day: d.date, ref: d.ref, pay: v.date }); })));
   const lines = [T.head], dd = o => `${String(o.d).padStart(2, '0')}${String(o.m).padStart(2, '0')}${o.y}`, ymd = o => `${String(o.y).slice(2)}${String(o.m).padStart(2, '0')}${String(o.d).padStart(2, '0')}`;
   let hash = 0, tot = 0;
   recs.forEach((x, i) => {
-    const n = i + 1, a = T.l1.split('|'), b = T.l2.split('|'), ref = `KTMTENG-${ymd(x.day)} ${x.p}`, amt = (x.amt / 100).toFixed(2);
+    const n = i + 1, a = T.l1.split('|'), b = T.l2.split('|'), ref = `${x.ref || 'KTMTENG-' + ymd(x.day)} ${x.p}`, amt = (x.amt / 100).toFixed(2);
     a[4] = dd(x.pay); a[7] = ref; a[11] = amt; a[14] = KTM_BEN.debit; a[15] = KTM_BEN.acc; a[19] = KTM_BEN.name[x.p]; a[26] = KTM_BEN.id; a[36] = KTM_BEN.bank;
     b[2] = ref; b[3] = KTM_BEN.mail; b[6] = ref; b[13] = amt; b[20] = KTM_BEN.from; b[21] = KTM_BEN.cc;
     lines.push(a.join('|'), b.join('|'));
@@ -4919,7 +5012,7 @@ const ML_TPL0 = {
   PRO_LKSA: { name: 'Prolintas · LKSA', when: 'day', back: 1, to: 'saipudin@prolintas.com.my; vira@prolintas.com.my; Nik Mahizura Mat Taib <nik@prolintas.com.my>; hamerin@prolintas.com.my; Mohd Fadlullah Abd Rahman <fadlullah@prolintas.com.my>; Nur Nazifa Nazirah Abdul Aziz <nazifa.nazirah@prolintas.com.my>', cc: 'Yee Hew Fai; Chong Ling Chien; Tan Yew Miew; Muhammad Nurhafiz Mohd Ramalan; Shawn Saw', subject: 'SETTLEMENT FOR PROLINTAS DATE  LKSA - {DATE}', body: ML_PRO_BODY, sig: 'OPS', need: [['^SETTLEMENT PROLINTAS LKSA', 'SETTLEMENT PROLINTAS LKSA yymmdd.xlsx'], ['^Debit Advice - LKSA', 'Debit Advice - LKSA ddmmyyyy.pdf']], note: 'Your LKSA email showed "+1 other" in To — one Prolintas address was hidden in the screenshot. Add it in Edit template → To (saved).' },
   PRO_SILK: { name: 'Prolintas · SILK', when: 'day', back: 1, to: 'Nur Nazifa Nazirah Abdul Aziz <nazifa.nazirah@prolintas.com.my>; Afiqah Mohd Mansor <afiqah@prolintas.com.my>; Muhammad Azhari Muhammad Aris <muhammad.azhari@prolintas.com.my>; Mohd Fadlullah Abd Rahman <fadlullah@prolintas.com.my>; Nur Huda Mohammed Yunus <nur.huda@prolintas.com.my>', cc: 'Yee Hew Fai; Chong Ling Chien; Muhammad Nurhafiz Mohd Ramalan', subject: 'SETTLEMENT FOR PROLINTAS DATE  SILK - {DATE}', body: ML_PRO_BODY, sig: 'OPS', need: [['^SETTLEMENT PROLINTAS SILK', 'SETTLEMENT PROLINTAS SILK yymmdd.xlsx'], ['^Debit Advice - SILK', 'Debit Advice - SILK ddmmyyyy.pdf']] },
   KLIA: { name: 'KLIA TQMS · per operator', when: 'klia', back: 2, per: 'klia', to: '', cc: 'Kelvin Chew; Yee Hew Fai; Chong Ling Chien', subject: 'SETTLEMENT KLIA TQMS {K1} - {K2} (12.00am - 12.00am) [{OP}]', body: ML_KLIA_DA, body2: ML_KLIA_BANK, sig: 'SITI', files: 'Debit Advice - ALM ….pdf · ALM INTEGRATION ….xlsx · OPERATOR SETTLEMENT REPORT ….xlsx — each file goes to the operator whose tag / code is in its name' },
-  KTMB: { name: 'KTMB · ETS & Komuter', when: 'days', back: 2, to: 'TCB - Nurul Afwani Nokman <afwani@tenangcapital.com>; TCB - Suraini Dahalan', cc: 'Kelvin Chew; Yee Hew Fai; Chong Ling Chien; Muhammad Nurhafiz Mohd Ramalan', subject: 'SETTLEMENT KTMB {DATES} - ETS & KOMUTER', body: 'Dear Sir/Madam,\n\nPlease find attached the Revenue Sharing Report ETS & Komuter dated {DATES} for your reference.\n\nKindly be informed that the payment advice will be sent automatically by the bank once the payment has been processed.\n\nShould you require any additional information or assistance, please do not hesitate to contact us.\n\nThank you.', sig: 'DEPT', need: [['RevenueSharing.*\\bETS\\b', 'RevenueSharingReportPdf ETS dd.pdf'], ['RevenueSharing.*KOMUTER', 'RevenueSharingAFCReportPdf KOMUTER dd.pdf']] },
+  KTMB: { name: 'KTMB · ETS & Komuter', when: 'days', back: 2, to: 'TCB - Nurul Afwani Nokman <afwani@tenangcapital.com>; TCB - Suraini Dahalan', cc: 'Kelvin Chew; Yee Hew Fai; Chong Ling Chien; Muhammad Nurhafiz Mohd Ramalan', subject: 'SETTLEMENT KTMB {DATE} - ETS & KOMUTER', body: 'Dear Sir/Madam,\n\nPlease find attached the Revenue Sharing Report ETS & Komuter dated {DATE} for your reference.\n\nKindly be informed that the payment advice will be sent automatically by the bank once the payment has been processed.\n\nShould you require any additional information or assistance, please do not hesitate to contact us.\n\nThank you.', sig: 'DEPT', need: [['RevenueSharing.*\\bETS\\b', 'RevenueSharingReportPdf ETS dd.pdf'], ['RevenueSharing(?!.*UTARA).*KOMUTER', 'RevenueSharingAFCReportPdf KOMUTER dd.pdf']] },
   MERSING: { name: 'Ferry · Mersing', when: 'day', back: 1, to: 'bluewater_express@yahoo.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Mersing {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Mersing for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know of any discrepancy within three (3) working days.\n\nThank you.', sig: 'DEPT', need: [['MERSING SALES MASTERLIST', 'MERSING SALES MASTERLIST yymmdd.xlsx'], ['^Debit Advice - MERSING', 'Debit Advice - MERSING ddmmyyyy.pdf']] },
   TG: { name: 'Ferry · Tanjung Gemok', when: 'day', back: 1, to: 'bluewaterexpress01@gmail.com', cc: ML_FERRY_CC, subject: 'Settlement Statement – Tanjung Gemok {DATE}', body: 'Dear Sir/Madam,\n\nPlease find attached the settlement statement for Tanjung Gemok for the period {DATE}.\n\nPayment will be made to your registered bank account.\n\nKindly review and let us know if there is any discrepancy.\n\nThank you.', sig: 'DEPT', files: 'TANJUNG GEMOK SALES MASTERLIST yymmdd.xlsx · Debit Advice - TANJUNG GEMOK ddmmyyyy.pdf', need: [['(TANJUNG|TJG|TJ)[ _]GEMOK[ _]SALES[ _]MASTERLIST', 'TANJUNG GEMOK SALES MASTERLIST yymmdd.xlsx'], ['^Debit Advice.*(TANJUNG|TJG|TJ GEMOK|- *TG)', 'Debit Advice - TANJUNG GEMOK ddmmyyyy.pdf']] },
   CASHLESS: { name: 'Cashless sales report · per operator', when: 'range', back: 0, per: 'cash', to: '', cc: 'Fazniel Nasyraaf Abdul Rauf; Muhammad Nurhafiz Mohd Ramalan; Aliff Haiqal Bin Badrul Hisyam; Tan Shou Chuan', subject: 'CASHLESS SALES REPORT {FROM} - {TO}', body: 'Dear Sir/Madam,\n\nPlease find attached the sales report for CASHLESS covering the period from {FROM} - {TO}.\nKindly let us know if you require any further information or clarification.\n\nThank you.', sig: 'DEPT', files: 'Reports 09-15 Nov 2026.zip (or the CASHLESS <operator> ddmmyy-ddmmyy.pdf files) — one email per operator, email from Bus Operators Summary (Bank in template CASHLESS)' },
@@ -5031,6 +5124,8 @@ function mlRoute(name) {
   if (/DEBIT ADVICE\s*-\s*MERSING\b/.test(U) || /\bMERSING\b/.test(U)) return { id: 'MERSING' };
   if ((m = /(TANJUNG GEMOK|TJG GEMOK|TJ GEMOK)\b.*?(\d{6})\b/.exec(U)) && !/DEBIT ADVICE/.test(U)) return { id: 'TG', date: mlY6(m[2]) };
   if (/TANJUNG GEMOK|TJG GEMOK|TJ GEMOK|DEBIT ADVICE\s*-\s*TG\b/.test(U)) return { id: 'TG' };
+  // Komuter Utara reports, total payable summaries, maintenance deduction → the Tenang email (they do not move the email date)
+  if (/REVENUESHARING.*KOMUTER\s+UTARA|^(KTMB|KOMUTER UTARA) TOTAL PAYABLE|^KTMB MAINTENANCE DEDUCTION/.test(U)) return { id: 'KTMB' };
   if ((m = /REVENUESHARING.*?\b(ETS|KOMUTER|INTERCITY)\s*(\d{1,2})\b/.exec(U))) return { id: 'KTMB', day: +m[2] };
   if (/REVENUESHARING/.test(U)) return { id: 'KTMB' };
   if ((m = /^CASHLESS\s+(.+?)\s+(\d{6})\s*-\s*(\d{6})$/.exec(U))) return { id: 'CASHLESS', op: m[1], date: mlD6(m[2]), date2: mlD6(m[3]) };
@@ -5091,7 +5186,7 @@ function mlEmails0(id) {
     });
     return [...G.entries()].map(([k, g]) => ({ ...base, key: id + ':' + k, title: t.per === 'kt' ? `${g.title} — ${g.codes.join(' · ')}` : g.title, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject, text, att: g.att, unknownOp: !g.to.length ? g.raw : null, per: t.per }));
   }
-  return [{ ...base, key: id, title: t.name, to: mlRcpt(t.to), subject, text: mlFerText(text, att), att, need: t.need }];
+  return [{ ...base, key: id, title: t.name, to: mlRcpt(t.to), subject, text: id === 'KTMB' ? mlKtmText(text, att) : mlFerText(text, att), att, need: t.need }];
 }
 
 /* ---- .eml (RFC 5322 + MIME) with X-Unsent: 1 → Outlook opens it as a new message ---- */
@@ -5138,6 +5233,14 @@ function mlFerText(text, att) {
   else if (bf > 0 && net >= bf) add = `Please be informed that the outstanding undersales balance brought forward from the previous settlement has been fully recovered in this settlement period. The recovered undersales amount of ${rm(bf)} has been deducted accordingly, resulting in a net payable amount of ${rm(net - bf)}. There is no remaining undersales balance to be carried forward.`;
   // shortcut: a partial recovery (b/f bigger than this period's NET) has no sent example yet — default text, edit on the card
   return add ? text.slice(0, cut) + P2 + add + text.slice(cut) : text;
+}
+// Tenang email: maintenance deduction line as sent 02/12–04/12/2026; Komuter Utara line when its reports are attached
+function mlKtmText(text, att) {
+  const N = att.map(a => a.name.toUpperCase()), add = [];
+  if (N.some(n => /MAINTENANCE DEDUCTION|^KTMB TOTAL PAYABLE/.test(n))) add.push('Please note that an adjustment has been made for the KTMB maintenance deduction. Please refer to the attached document for further details.');
+  if (N.some(n => /KOMUTER\s+UTARA/.test(n))) add.push('Please also find attached the Revenue Sharing Report and the total payable summary for Komuter Utara for your reference.');
+  const cut = text.indexOf('\n\n', text.indexOf('for your reference')); if (!add.length || cut < 0) return text;
+  return text.slice(0, cut) + '\n\n' + add.join('\n\n') + text.slice(cut);
 }
 function mlProblems(e) {
   const p = [];
@@ -7828,7 +7931,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v92';
+const SE_VER = 'v93';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
