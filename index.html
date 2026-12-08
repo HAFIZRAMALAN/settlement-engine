@@ -2329,6 +2329,14 @@ function kCard(P, C) {
   ${chkHtml(C.checks)}${inb}${loan}
   <div class="actions"><button class="btn pri" data-act="kdl" data-v="${code}">⬇ ${esc(kName(P, C.code))}</button><button class="btn" data-act="kdl" data-k="name" data-v="${code}">⬇ ${esc(kName(P, C.code, 'name'))}</button></div></section>`;
 }
+// loan amounts per operator, editable from Ledger & Settings without opening a period
+function kLoanSet() {
+  const ops = S.setK.ops.map((o, i) => [o, i]).filter(([o]) => o.loan && o.loan.type !== 'none');
+  return `<section class="card"><h3>KLIA — loan amounts</h3><p class="hint"><b>name list</b> = RM per working day for each name · <b>installment</b> = RM per period and loan total. Changes apply to the next report you build. Set the loan type in the table above.</p>${ops.map(([o]) => { const c = esc(o.code), L = o.loan;
+    return `<h4>${esc(o.label)} <small class="muted">${c} · ${L.type === 'list' ? 'name list' : 'installment'}</small></h4>` + (L.type === 'list'
+      ? `<table class="t dense"><tr><th>Name</th><th class="r">RM per day</th><th></th></tr>${(L.items || []).map(([n, a], i) => `<tr><td><input class="in w" data-act="kitem" data-c="${c}" data-i="${i}" data-f="0" value="${esc(n)}"></td><td class="r"><input class="in" size="7" type="number" step="0.01" data-act="kitem" data-c="${c}" data-i="${i}" data-f="1" value="${a}"></td><td><button class="x" data-act="kitemdel" data-c="${c}" data-i="${i}">×</button></td></tr>`).join('')}</table><div class="row"><button class="btn sm" data-act="kitemadd" data-c="${c}">+ Name</button></div>`
+      : `<div class="row">${[['amount', 'Installment per period (RM)'], ['total', 'Loan amount (RM)']].map(([f, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="kinstcfg" data-c="${c}" data-f="${f}" value="${L[f] || 0}"></label>`).join('')}</div>`); }).join('') || '<p class="muted">No operator has a loan. Pick <b>name list</b> or <b>installment</b> in the Loan column above.</p>'}</section>`;
+}
 function kSettings() {
   return `<section class="card"><h3>KLIA operator settings</h3><p class="hint">Commission mode: <b>formula</b> = P written as =ROUND(-N×rate,2), S = N+P · <b>value</b> = value from the system. Empty "Formula rate" = all rates.</p>
   <table class="t dense"><tr><th>Company (system)</th><th>File label</th><th>RCgen code</th><th>Commission</th><th>Formula rate</th><th>Loan</th></tr>
@@ -2366,8 +2374,8 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b || b.tagName === 'INPUT' || b.tagName === 'SELECT') return; const a = b.dataset.act, v = b.dataset.v;
   if (a === 'ksel') { kSel = v; renderK(); }
   else if (a === 'kdl') downloadK(v, b.dataset.k);
-  else if (a === 'kitemdel') { const op = kOp(b.dataset.c); op.loan.items.splice(+b.dataset.i, 1); await DB.set('setK', S.setK); renderK(); }
-  else if (a === 'kitemadd') { const op = kOp(b.dataset.c); op.loan.items.push(['', 0]); await DB.set('setK', S.setK); renderK(); }
+  else if (a === 'kitemdel') { const op = kOp(b.dataset.c); op.loan.items.splice(+b.dataset.i, 1); await DB.set('setK', S.setK); S.tab === 'L' ? renderL() : renderK(); }
+  else if (a === 'kitemadd') { const op = kOp(b.dataset.c); op.loan.items.push(['', 0]); await DB.set('setK', S.setK); S.tab === 'L' ? renderL() : renderK(); }
 });
 document.addEventListener('change', async e => {
   const t = e.target, a = t.dataset.act; if (!a || a[0] !== 'k') return;
@@ -2389,7 +2397,7 @@ document.addEventListener('change', async e => {
   }
   else if (a === 'kcorp') { S.setK.corp = t.value.split(',').map(x => x.trim()).filter(Boolean); await DB.set('setK', S.setK); }
   else return;
-  renderK();
+  S.tab === 'L' ? renderL() : renderK();
 });
 
 
@@ -2625,7 +2633,7 @@ async function downloadT(v) {
   });
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-act="tdl"]'); if (b) downloadT(b.dataset.v); });
-document.addEventListener('change', async e => { const t = e.target; if (t.dataset.act !== 'tset') return; S.setT[t.dataset.k] = parseFloat(t.value) || 0; await DB.set('setT', S.setT); renderT(); });
+document.addEventListener('change', async e => { const t = e.target; if (t.dataset.act !== 'tset') return; S.setT[t.dataset.k] = parseFloat(t.value) || 0; await DB.set('setT', S.setT); S.tab === 'L' ? toast('Rate saved') : renderT(); });
 
 /* ====================== MODULE E · EMAIL MERGE (KT / MS) ====================== */
 // Completed DAILY SETTLEMENT (any number of days, any extra columns) → EMAIL_MERGE_{T}_{tag}.xlsx (sheet EMAIL) + MAIL_MERGE_TERMINAL_{T}_-_{N}DAY(S)_{tag}.docx
@@ -3079,7 +3087,7 @@ async function handleFiles(list) {
 }
 
 /* ---------- tabs ---------- */
-const TABS = [['A', 'Bus Terminals', 'Daily Settlement · Sales · Invoice'], ['B', 'Prolintas', 'SILK & LKSA'], ['C', 'Ferry', 'Online + Agent'], ['K', 'KLIA TQMS', 'Operator settlement · RCgen'], ['T', 'TBS', 'Sales masterlist · TCT'], ['E', 'Email Merge', 'KT · MS bulk email'], ['P', 'Projects', 'Terminal · station · format'], ['L', 'Ledger & Settings', 'Undersales · Barrier gate · Backup']];
+const TABS = [['A', 'Bus Terminals', 'Daily Settlement · Sales · Invoice'], ['B', 'Prolintas', 'SILK & LKSA'], ['C', 'Ferry', 'Online + Agent'], ['K', 'KLIA TQMS', 'Operator settlement · RCgen'], ['T', 'TBS', 'Sales masterlist · TCT'], ['E', 'Email Merge', 'KT · MS bulk email'], ['P', 'Projects', 'Terminal · station · format'], ['L', 'Ledger & Settings', 'All projects · undersales · KLIA · backup']];
 function renderTabs() { $('#tabs').innerHTML = TABS.map(([k, n, s]) => `<button class="${S.tab === k ? 'on' : ''}" data-act="tab" data-v="${k}"><b>${n}</b><small>${s}</small></button>`).join(''); }
 function renderAll() { renderChips(); renderTabs(); (({ A: renderA, B: renderB, C: renderC, K: renderK, T: renderT, E: renderE, P: renderP, L: renderL })[S.tab] || EXT.render[S.tab] || renderA)(); }
 
@@ -3255,13 +3263,18 @@ async function downloadC(v) {
 
 /* ====================== LEDGER & SETTINGS ====================== */
 let ledTerm = 'KT', ledShowDone = false;
+// settings for every project in one place: bus terminals (undersales, charges, columns) + KLIA + Prolintas + Ferry + TBS
+const L_MORE = [['#K', 'KLIA', 'TQMS operators · loan'], ['#B', 'Prolintas', 'SILK & LKSA'], ['#C', 'Ferry', 'Mersing & TG'], ['#T', 'TBS', 'MDR rates']];
 function renderL() {
-  if (!projOf(ledTerm)) ledTerm = terms()[0]; ensureTerm(ledTerm);
+  const isT = terms().includes(ledTerm); if (!isT && !L_MORE.some(x => x[0] === ledTerm)) ledTerm = terms()[0];
+  const seg = `<div class="seg" style="flex-wrap:wrap">${terms().map(x => [x, x, termName(x)]).concat(L_MORE).map(([v, l, n]) => `<button class="${v === ledTerm ? 'on' : ''}" data-act="lterm" data-v="${esc(v)}"><b>${esc(l)}</b> <small>${esc(n)}</small></button>`).join('')}</div>`;
+  const bk = `<section class="card"><h3>Backup</h3><p class="hint">Data (ledger, settings, tracker) is stored in this browser (IndexedDB). The browser can clear it — export a JSON backup regularly.</p><div class="actions"><button class="btn" data-act="bkexp">Export backup (JSON)</button><label class="btn">Import backup<input type="file" accept=".json" hidden data-act="bkimp"></label></div></section>`;
+  if (!terms().includes(ledTerm)) { panel().innerHTML = seg + ({ '#K': () => kSettings() + kLoanSet(), '#B': lProSet, '#C': lFerSet, '#T': lTbsSet })[ledTerm]() + bk; return; }
+  ensureTerm(ledTerm);
   const t = ledTerm, L = S.ledger[t];
   const out = L.entries.filter(e => !e.clearedOn), done = L.entries.filter(e => e.clearedOn);
   const list = (ledShowDone ? done : out).slice().sort((a, b) => entryKey(a) - entryKey(b));
-  panel().innerHTML = `
-  <div class="seg" style="flex-wrap:wrap">${terms().map(x => `<button class="${x === t ? 'on' : ''}" data-act="lterm" data-v="${x}"><b>${x}</b> <small>${termName(x)}</small></button>`).join('')}</div>
+  panel().innerHTML = seg + `
   <section class="card"><h3>Undersales List — ${t} <span class="pill">${out.length} outstanding · RM ${fmtC(Math.round(out.reduce((a, e) => a + cents(e.amount), 0)))}</span></h3>
   <div class="row"><label class="chk"><input type="checkbox" data-act="ldone" ${ledShowDone ? 'checked' : ''}> Show “Done deduction” history (${done.length})</label><span class="sp"></span><button class="btn sm" data-act="lexp">Export Excel</button><label class="btn sm">Import Excel<input type="file" accept=".xlsx" hidden data-act="limp"></label></div>
   <div class="scroll tall"><table class="t dense"><tr><th>Date</th><th>Company</th><th class="r">RM</th><th>Cleared</th><th>Checked</th><th>Remarks</th><th></th></tr>${list.map(e => `<tr><td>${esc(e.date)}</td><td>${esc(e.company)}</td><td class="r">${(+e.amount).toFixed(2)}</td><td>${esc(e.clearedOn)}</td><td><input type="checkbox" data-act="lchk" data-id="${e.id}" ${e.checked ? 'checked' : ''}></td><td><input class="in w" data-act="lrem" data-id="${e.id}" value="${esc(e.remarks)}"></td><td><button class="x" data-act="ldel" data-id="${e.id}" title="Delete">×</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Empty.</td></tr>'}</table></div>
@@ -3270,11 +3283,12 @@ function renderL() {
   <form class="row add" data-act="cadd"><input class="in" name="company" placeholder="Company" required><input class="in" name="total" type="number" step="0.01" placeholder="Compensation total" required><button class="btn sm">+ Add</button></form></section>
   <section class="card"><h3>Daily Settlement adjustment columns — ${t}</h3><p class="hint">Column names change between reports. <b>manual</b> = type it yourself (R8); <b>compensation</b> = automatic suggestion from the ledger (R7); <b>from raw</b> = new column in the system report (added automatically when found).</p>
   ${S.cfg[t].adj.map((a, j) => `<div class="row"><input class="in w" data-act="cname" data-j="${j}" value="${esc(a.name)}"><select class="in" data-act="ckind" data-j="${j}"><option value="manual" ${a.kind === 'manual' ? 'selected' : ''}>manual</option><option value="comp" ${a.kind === 'comp' ? 'selected' : ''}>compensation</option><option value="raw" ${a.kind === 'raw' ? 'selected' : ''}>from raw (system column)</option></select><button class="x" data-act="cxdel" data-j="${j}">×</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="cxadd">+ Adjustment column</button></div></section>
-  <div class="grid2"><section class="card"><h3>Prolintas — settings</h3><p class="hint">Outlet prefix → site (new sites can be added without code).</p>${S.setB.prefixes.map((p, i) => `<div class="row"><input class="in w" data-act="pfx" data-i="${i}" data-f="prefix" value="${esc(p.prefix)}"><input class="in" size="8" data-act="pfx" data-i="${i}" data-f="site" value="${esc(p.site)}"><button class="x" data-act="pfxdel" data-i="${i}">×</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="pfxadd">+ Prefix</button></div>
-  <label class="fld">File name pattern<input class="in w" data-act="bpat" value="${esc(S.setB.namePattern)}"></label></section>
-  <section class="card"><h3>Mersing &amp; TG — rates</h3><div class="row">${[['proc', 'Processing fee %'], ['mdr', 'MDR %'], ['comm', 'Commission RM/ticket'], ['sst', 'SST %']].map(([k, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="cset" data-k="${k}" value="${S.setC[k]}"></label>`).join('')}</div><p class="hint">Files with a different rate get a warning.</p></section></div>
-  <section class="card"><h3>Backup</h3><p class="hint">Data (ledger, settings, tracker) is stored in this browser (IndexedDB). The browser can clear it — export a JSON backup regularly.</p><div class="actions"><button class="btn" data-act="bkexp">Export backup (JSON)</button><label class="btn">Import backup<input type="file" accept=".json" hidden data-act="bkimp"></label></div></section>`;
+` + bk;
 }
+const lProSet = () => `<section class="card"><h3>Prolintas — settings</h3><p class="hint">Outlet prefix → site (new sites can be added without code).</p>${S.setB.prefixes.map((p, i) => `<div class="row"><input class="in w" data-act="pfx" data-i="${i}" data-f="prefix" value="${esc(p.prefix)}"><input class="in" size="8" data-act="pfx" data-i="${i}" data-f="site" value="${esc(p.site)}"><button class="x" data-act="pfxdel" data-i="${i}">×</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="pfxadd">+ Prefix</button></div>
+  <label class="fld">File name pattern<input class="in w" data-act="bpat" value="${esc(S.setB.namePattern)}"></label></section>`;
+const lFerSet = () => `<section class="card"><h3>${esc(S.projects.filter(p => p.kind === 'ferry').map(p => p.name).join(' · '))} — rates</h3><div class="row">${[['proc', 'Processing fee %'], ['mdr', 'MDR %'], ['comm', 'Commission RM/ticket'], ['sst', 'SST %']].map(([k, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="cset" data-k="${k}" value="${S.setC[k]}"></label>`).join('')}</div><p class="hint">Files with a different rate get a warning.</p></section>`;
+const lTbsSet = () => `<section class="card"><h3>TBS — MDR rates</h3><div class="row">${[['mdrKiosk', 'MDR Kiosk %'], ['mdrOnline', 'MDR Online %'], ['mdrTct', 'MDR TCT %']].map(([k, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="tset" data-k="${k}" value="${S.setT[k]}"></label>`).join('')}</div><p class="hint">Same rates as on the TBS tab.</p></section>`;
 async function persistAll() { await DB.set('setK', S.setK); await DB.set('ledger', S.ledger); await DB.set('cfg', S.cfg); await DB.set('projects', S.projects); await DB.set('setB', S.setB); await DB.set('setC', S.setC); }
 async function exportLedger(t) {
   const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(t === 'KT' ? 'KT UNDERSALES LIST' : 'UNDERSALES (2)');
@@ -7954,7 +7968,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v96';
+const SE_VER = 'v97';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
