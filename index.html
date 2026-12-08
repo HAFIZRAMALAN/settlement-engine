@@ -6461,7 +6461,9 @@ async function qwMasterWp(out) {
   const Z = await qwBook(QW.mWp.buf), D = qwDays(), edits = [], notes = [], diffs = []; let lim = 0;
   const ts = qwSheet(Z, /^TXN_DATA/), bs = qwSheet(Z, /^BANK_CREDITS/), cs = qwSheet(Z, /^COMPARISON DAILY$/);
   const numy = v => /^-?\d+(\.\d+)?$/.test(v) && v.length < 16 ? +v : v;
-  { const R = qwRows(await Z.z.file(ts.path).async('string')), have = new Set(); let last = 1;
+  { const R = qwRows(await Z.z.file(ts.path).async('string')), have = new Set(); let last = 1, fixed = 0;
+    R.rows.forEach(row => { const seen = new Set(), cs = qwCellsOf(row.xml); if (cs.every(c => !seen.has(c.ref) && seen.add(c.ref))) return; const keep = new Set(); row.xml = cs.reduce((x, c) => keep.has(c.ref) ? (fixed++, x.replace(c.xml, '')) : (keep.add(c.ref), x), row.xml); });
+    if (fixed) notes.push(`TXN_DATA: ${fixed} repeated cell(s) removed (left by an older version — this is what made Excel repair the file)`);
     R.rows.forEach(r => { if (r.r < 2) return; const c = qwCellsOf(r.xml), d = c.find(x => x.ref === 'D'), v = d && qwVal(d.xml, Z.ss); if (v != null && v !== '') { have.add(String(v)); last = Math.max(last, r.r); } });
     const M = new Map(); let n = 0;
     Object.values(QW.wp).filter(t => qwIn(t.rep) && dKey(t.rep) < dKey(fromJsDate(new Date())) && !have.has(t.refNo))   /* today is not complete yet: it comes with tomorrow's export, so New only never skips half a day */.sort((a, b) => a.ts < b.ts ? -1 : 1).forEach(t => { const r = ++last, o = { A: qwSerial(t.rep) }; n++;
@@ -6471,8 +6473,9 @@ async function qwMasterWp(out) {
     if (last > 12001) { lim = Math.ceil((last + 2000) / 1000) * 1000 + 1; const tf = {}, r2 = R.rows.find(x => x.r === 2);
       qwCellsOf(r2 ? r2.xml : '').forEach(c => { const f = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(c.xml); if (/^[VWXY]$/.test(c.ref) && f) tf[c.ref] = { f: f[1], arr: /t="array"/.test(c.xml) }; });
       const st = {}; qwCellsOf((R.rows.find(x => x.r === 12001) || { xml: '' }).xml).forEach(c => { st[c.ref] = (/\bs="(\d+)"/.exec(c.xml) || [])[1]; });
-      R.rows.forEach(row => { if (row.r <= 12001 || !M.has(row.r)) return; const r = row.r, add = Object.entries(tf).map(([col, t]) => { const f = t.f.replace(/(^|[^$A-Z])([A-Z]{1,3})2(?!\d)/g, `$1$2${r}`); return `<c r="${col}${r}"${st[col] ? ` s="${st[col]}"` : ''} t="str"><f${t.arr ? ` t="array" ref="${col}${r}"` : ''}>${f}</f></c>`; }).join('');
-        row.xml = row.xml.replace('</row>', add + '</row>'); });
+      // a row that already has a V:Y formula keeps it (masters extended before reach row 24001) — two cells with one address make Excel "repair" the sheet
+      R.rows.forEach(row => { if (row.r <= 12001 || !M.has(row.r)) return; const r = row.r, has = new Set(qwCellsOf(row.xml).map(c => c.ref)), add = Object.entries(tf).filter(([col]) => !has.has(col)).map(([col, t]) => { const f = t.f.replace(/(^|[^$A-Z])([A-Z]{1,3})2(?!\d)/g, `$1$2${r}`); return `<c r="${col}${r}"${st[col] ? ` s="${st[col]}"` : ''} t="str"><f${t.arr ? ` t="array" ref="${col}${r}"` : ''}>${f}</f></c>`; }).join('');
+        if (add) row.xml = row.xml.replace('</row>', add + '</row>'); });
       notes.push(`TXN_DATA now runs to row ${last} — formulas copied and ranges extended to row ${lim}`); }
     edits.push([ts.path, qwJoin(R)]); notes.push(`TXN_DATA +${n}`); }
   { const R = qwRows(await Z.z.file(bs.path).async('string')), have = new Set(); let last = 1;
@@ -7831,8 +7834,12 @@ thead{display:table-header-group}tr{break-inside:avoid}
   async function writeTo(dir, path, blob) {
     const parts = path.split('/'); let d = dir;
     for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p, { create: true });
-    const fh = await d.getFileHandle(parts[parts.length - 1], { create: true }), w = await fh.createWritable();
+    const nm = parts[parts.length - 1];
+    // a file of the same name already there (e.g. the master you dropped from this folder) is copied to Backup/replaced first — never lost
+    if (!/^Backup\//.test(path)) { try { const old = await (await d.getFileHandle(nm)).getFile(); if (old.size) await writeTo(dir, `Backup/replaced/${new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')} ${nm}`, old); } catch (e) { if (e && e.name !== 'NotFoundError') throw e; } }
+    const fh = await d.getFileHandle(nm, { create: true }), w = await fh.createWritable();
     await w.write(blob); await w.close();
+    const got = (await fh.getFile()).size; if (got !== blob.size) throw new Error(`${nm}: wrote ${got} of ${blob.size} bytes`);   // a cut-short file falls back to a normal download
   }
   const sub = () => TL.month ? new Date().toISOString().slice(0, 7) + '/' : '';
   const raw = saveBlobRaw;
@@ -7971,7 +7978,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v99';
+const SE_VER = 'v100';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
