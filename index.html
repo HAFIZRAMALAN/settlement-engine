@@ -4568,7 +4568,7 @@ function emNotes(P, r) {
   const out = [];
   if (N.length) out.push(`Please note that this settlement includes ${N.length > 1 ? N.slice(0, -1).join(', ') + ' and ' + N[N.length - 1] : N[0]}.`);
   // negative = undersales c/f, recovered from the operator's next sales (same wording as the sent Mersing email 02/11/2026)
-  return { notes: out, owe: r.total < 0 ? `Please be informed that this settlement reflects a negative balance of <b>RM ${emM(-r.total)}</b>. This amount remains due to NSS IT Solution Sdn Bhd and will be recorded as undersales, to be deducted from your subsequent settlements until fully recovered. Should the subsequent settlements be insufficient to recover the balance, or should your operation with us cease, the outstanding amount shall be payable to NSS IT Solution Sdn Bhd upon request.` : r.total > 0 ? 'Payment will be made to your registered bank account.' : 'There is no payment for this settlement period.' };
+  return { notes: out, owe: r.total < 0 ? `This settlement has a negative balance of <b>RM ${emM(-r.total)}</b>. It will be deducted from your next settlement, and any amount not recovered remains payable to NSS IT Solution Sdn Bhd.` : r.total > 0 ? 'Payment will be made to your registered bank account.' : 'There is no payment for this settlement period.' };
 }
 function emBody(P, r) {
   const X = emNotes(P, r);
@@ -5265,7 +5265,7 @@ function mlFerText(text, att) {
   const ml = att.filter(a => a.fer); if (ml.length !== 1) return text;
   const { net, bf } = ml[0].fer, rm = c => 'RM' + fmtC(c), P2 = '\n\n', cut = text.indexOf(P2, text.indexOf('for the period')); if (cut < 0) return text;
   let add = '';
-  if (net < 0) { add = `Please be informed that this settlement reflects a negative balance of ${rm(-net)}. This amount remains due to NSS IT Solution Sdn Bhd and will be recorded as undersales, to be deducted from your subsequent settlements until fully recovered. Should the subsequent settlements be insufficient to recover the balance, or should your operation with us cease, the outstanding amount shall be payable to NSS IT Solution Sdn Bhd upon request.`; text = text.replace('Payment will be made to your registered bank account.' + P2, ''); }
+  if (net < 0) { add = `This settlement has a negative balance of ${rm(-net)}. It will be deducted from your next settlement, and any amount not recovered remains payable to NSS IT Solution Sdn Bhd.`; text = text.replace('Payment will be made to your registered bank account.' + P2, ''); }
   else if (bf > 0 && net >= bf) add = `Please be informed that the outstanding undersales balance brought forward from the previous settlement has been fully recovered in this settlement. The undersales amount of ${rm(bf)} has been deducted, and the balance of ${rm(net - bf)} will be paid to your registered bank account. There is no remaining undersales balance.`;
   // shortcut: a partial recovery (b/f bigger than this period's NET) has no sent example yet — default text, edit on the card
   return add ? text.slice(0, cut) + P2 + add + text.slice(cut) : text;
@@ -7974,7 +7974,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.3';
+const SE_VER = 'v1.4';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
