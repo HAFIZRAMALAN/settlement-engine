@@ -4567,7 +4567,8 @@ function emNotes(P, r) {
     N.push(`<b>${esc(c.label.trim())}</b> of RM ${emM(Math.abs(sen) / 100)} ${sen < 0 ? 'deducted' : 'added'}${per.length > 1 ? ` (${hit.map(p => esc(p.date)).join(', ')})` : ''}`); });
   const out = [];
   if (N.length) out.push(`Please note that this settlement includes ${N.length > 1 ? N.slice(0, -1).join(', ') + ' and ' + N[N.length - 1] : N[0]}.`);
-  return { notes: out, owe: r.total < 0 ? `As the final amount is negative, <b>RM ${emM(-r.total)}</b> is payable by ${esc(r.co)} to NSS IT Solution Sdn Bhd. Kindly settle it within two (2) weeks from the settlement date.` : '' };
+  // negative = undersales c/f, recovered from the operator's next sales (same wording as the sent Mersing email 02/11/2026)
+  return { notes: out, owe: r.total < 0 ? `Please be informed that the settlement for this period reflects a negative balance of <b>RM ${emM(-r.total)}</b>. As such, the amount will be recorded as undersales and carried forward to be offset against future settlement payments. The undersales balance of RM ${emM(-r.total)} will be deducted from subsequent settlements until fully recovered.` : '' };
 }
 function emBody(P, r) {
   const X = emNotes(P, r);
@@ -4587,7 +4588,7 @@ function emBody(P, r) {
 <p style="margin:0 0 11pt">We are pleased to inform you that this is the Daily Settlement for <b>${esc(name)}</b> for the date of ${esc(rng)}. Thank you.</p>${X.notes.map(t => `<p style="margin:0 0 11pt">${t}</p>`).join('')}
 <table style="border-collapse:collapse;width:${150 + 230 + K * 110}px"><tr>${['No.', 'Date', 'Company', ...cols.map(c => c.label)].map((h, j) => `<th style="${th};width:${j === 0 ? 40 : j < 3 ? 115 : 110}px">${esc(h)}</th>`).join('')}</tr>${rows}
 <tr><td colspan="${2 + K}" style="${td};${fin};text-align:right;font-weight:bold;color:#0F2B3D;font-size:11.5pt">FINAL AMOUNT (RM)</td><td style="${td};${fin};text-align:right">${emM(r.total)}</td></tr></table>
-<p style="margin:11pt 0 4pt"><b>Reminder:</b> ${X.owe || 'Please ensure any outstanding are settled within two (2) weeks from the settlement date.'}</p>
+<p style="margin:11pt 0 4pt">${X.owe ? '<b>Note:</b> ' + X.owe : '<b>Reminder:</b> Please ensure any outstanding are settled within two (2) weeks from the settlement date.'}</p>
 <p style="margin:0 0 12pt">Kindly feedback or inform any inquiry to this email <a href="mailto:finance.nssit@gohub.com.my" style="color:#0563C1">finance.nssit@gohub.com.my</a></p>
 <p style="margin:0 0 3pt">Best regards,</p>
 <p style="margin:0;font-weight:bold;color:#0F2B3D">FINANCE OPERATION</p>
@@ -7978,7 +7979,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v100';
+const SE_VER = 'v101';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
