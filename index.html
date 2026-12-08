@@ -3287,7 +3287,8 @@ function renderL() {
   ${S.cfg[t].adj.map((a, j) => `<div class="row"><input class="in w" data-act="cname" data-j="${j}" value="${esc(a.name)}"><select class="in" data-act="ckind" data-j="${j}"><option value="manual" ${a.kind === 'manual' ? 'selected' : ''}>manual</option><option value="comp" ${a.kind === 'comp' ? 'selected' : ''}>compensation</option><option value="raw" ${a.kind === 'raw' ? 'selected' : ''}>from raw (system column)</option></select><button class="x" data-act="cxdel" data-j="${j}">×</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="cxadd">+ Adjustment column</button></div></section>
 ` + bk;
 }
-const lProSet = () => `<section class="card"><h3>Prolintas — settings</h3><p class="hint">Outlet prefix → site (new sites can be added without code).</p>${S.setB.prefixes.map((p, i) => `<div class="row"><input class="in w" data-act="pfx" data-i="${i}" data-f="prefix" value="${esc(p.prefix)}"><input class="in" size="8" data-act="pfx" data-i="${i}" data-f="site" value="${esc(p.site)}"><button class="x" data-act="pfxdel" data-i="${i}">×</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="pfxadd">+ Prefix</button></div>
+const lProSet = () => `<section class="card"><h3>Prolintas — commission %</h3><p class="hint">Same as <b>Summary Prolintas Sales</b>: COMMISSION = -ROUND(day's SALES × ${S.setB.mdr.default}%, 2), NET = SALES + COMMISSION — for SILK and LKSA. Used by the Prolintas settlement and the cash book voucher.</p><div class="row">${Object.keys(S.setB.mdr).map(k => `<label class="fld">${k === 'default' ? 'Commission % (SILK &amp; LKSA)' : esc(k) + ' only'}<span><input class="in" type="number" step="0.01" data-act="mdr" data-k="${esc(k)}" value="${S.setB.mdr[k]}"> %</span></label>`).join('')}</div></section>
+<section class="card"><h3>Prolintas — settings</h3><p class="hint">Outlet prefix → site (new sites can be added without code).</p>${S.setB.prefixes.map((p, i) => `<div class="row"><input class="in w" data-act="pfx" data-i="${i}" data-f="prefix" value="${esc(p.prefix)}"><input class="in" size="8" data-act="pfx" data-i="${i}" data-f="site" value="${esc(p.site)}"><button class="x" data-act="pfxdel" data-i="${i}">×</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="pfxadd">+ Prefix</button></div>
   <label class="fld">File name pattern<input class="in w" data-act="bpat" value="${esc(S.setB.namePattern)}"></label></section>`;
 const lFerSet = () => `<section class="card"><h3>${esc(S.projects.filter(p => p.kind === 'ferry').map(p => p.name).join(' · '))} — rates</h3><div class="row">${[['proc', 'Processing fee %'], ['mdr', 'MDR %'], ['comm', 'Commission RM/ticket'], ['sst', 'SST %']].map(([k, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="cset" data-k="${k}" value="${S.setC[k]}"></label>`).join('')}</div><p class="hint">Files with a different rate get a warning.</p></section>`;
 const lTbsSet = () => `<section class="card"><h3>TBS — MDR rates</h3><div class="row">${[['mdrKiosk', 'MDR Kiosk %'], ['mdrOnline', 'MDR Online %'], ['mdrTct', 'MDR TCT %']].map(([k, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="tset" data-k="${k}" value="${S.setT[k]}"></label>`).join('')}</div><p class="hint">Same rates as on the TBS tab.</p></section>`;
@@ -3336,7 +3337,7 @@ document.addEventListener('change', async e => {
   else if (a === 'pfx') { S.setB.prefixes[+t.dataset.i][t.dataset.f] = t.value; await persistAll(); }
   else if (a === 'bpat') { S.setB.namePattern = t.value; await persistAll(); }
   else if (a === 'cset') { S.setC[t.dataset.k] = parseFloat(t.value) || 0; await persistAll(); toast('Rate saved'); }
-  else if (a === 'mdr') { const k = t.dataset.k, v = parseFloat(t.value); if (k === 'default') S.setB.mdr.default = isNaN(v) ? 0.9 : v; else if (isNaN(v)) delete S.setB.mdr[k]; else S.setB.mdr[k] = v; await persistAll(); bSites(); }
+  else if (a === 'mdr') { const k = t.dataset.k, v = parseFloat(t.value); if (k === 'default') S.setB.mdr.default = isNaN(v) ? 0.9 : v; else if (isNaN(v)) delete S.setB.mdr[k]; else S.setB.mdr[k] = v; await persistAll(); S.tab === 'L' ? renderL() : bSites(); }
   else if (a === 'bf') { S.C.bf[t.dataset.st] = Math.round(parseFloat(t.value || 0) * 100); cSt(); cTrk(); }
   else if (a === 'limp') { const f = t.files[0]; if (f) { await handleFiles([f]); } t.value = ''; }
   else if (a === 'tplup') { const f = t.files[0]; if (f) await uploadTemplate(t.dataset.p, f); t.value = ''; }
@@ -3570,9 +3571,9 @@ function pvReadPro(wb, fileName) {
   let date = null, amtC = 0, payC = 0, commC = 0, mdr = null; const iM = H.indexOf('MDR %');
   g.slice(1).forEach(r => { if (r[iA] == null || r[iA] === '') return; date = date || anyDate(r[iD] instanceof Date ? r[iD] : String(r[iD])); amtC += cents(r[iA]); payC += cents(r[iP]); commC += cents(r[iC]); if (mdr == null && iM >= 0) mdr = num(r[iM]); });
   if (!date) return null;
-  // Summary Prolintas Sales (your master): COMMISSION = -ROUND(day's SALES × 0.9%, 2) on the day total, NET = SALES + COMMISSION.
+  // Summary Prolintas Sales (your master): COMMISSION = -ROUND(day's SALES × rate%, 2) (rate from settings, 0.9%) on the day total, NET = SALES + COMMISSION.
   // The bank file rounds each scheme row (e.g. 22/11 LKSA 49.62 vs master 49.61), so the voucher follows the master.
-  const bp = Math.round((mdr || 0.9) * 100), fileComm = commC;    // 0.90% → 90 (hundredths of a percent)
+  const bp = Math.round(((S.setB && S.setB.mdr && S.setB.mdr.default) || mdr || 0.9) * 100), fileComm = commC;    // the rate in Ledger & Settings › Prolintas (0.90% → 90, hundredths of a percent)
   commC = Math.floor((amtC * bp + 5000) / 10000); payC = amtC - commC;
   return { kind: 'pro', hw, file: fileName, date, amtC, payC, commC, fileComm, bp, cb: /CHARGE/i.test(fileName) };
 }
@@ -7970,7 +7971,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v98';
+const SE_VER = 'v99';
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   const css = document.createElement('style');
