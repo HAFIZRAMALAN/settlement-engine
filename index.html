@@ -566,6 +566,8 @@ async function ingest(file) {
   const buf = await file.arrayBuffer();
   const u = new Uint8Array(buf.slice(0, 4));
   const chip = { name: file.name, kind: '?', note: '', ok: false };
+  // dropped while the Custom Projects tab is open: every file goes there, whatever other module would claim it
+  if (S.tab === 'X' && EXT.custom) { try { const r = await EXT.custom(file, buf, chip); if (r) return r; } catch (e) { chip.kind = 'Error'; chip.note = e.message; return chip; } }
   try {
     if (u[0] === 0x50 && u[1] === 0x4b) {
       const wb = await loadXlsx(buf);
@@ -4328,7 +4330,7 @@ function cuView(P) {
   const d = CU.data[P.id]; if (!d) return null;
   const parts = d.parts || [{ file: d.file || '', rows: d.rows || [] }];
   const rows = parts.flatMap(p => p.rows);
-  return { rows, parts, combine: !!d.combine, H: d.H, file: parts.length === 1 ? parts[0].file : `${parts.length} files · ${rows.length} rows` };
+  return { rows, parts, combine: !!d.combine, H: d.H, file: parts.length === 1 ? parts[0].file : `${parts.length} files` };
 }
 // no other names than ROUND/ABS/MIN/MAX: a column header like =eval(...) in a dropped file must never run
 function cuEval(expr, get) { const js = expr.replace(/^=/, '').replace(/\[([^\]]+)\]/g, (m, k) => `(${+get(k) || 0})`); if (/[^0-9+\-*/(). ,]/.test(js.replace(/ROUND|ABS|MIN|MAX/g, ''))) return 0; try { return Function('ROUND', 'ABS', 'MIN', 'MAX', `return (${js})`)(ROUND, Math.abs, Math.min, Math.max); } catch (e) { return 0; } }
@@ -4346,10 +4348,11 @@ function cuRows(P, D) {
     return out;
   });
 }
-// add (or replace by name) one dropped file to a project's set — several files accumulate instead of overwriting
+// add (or replace by name) one dropped file to a project's set — several files accumulate instead of overwriting; each row remembers its file ("@file" source)
 function cuAddPart(P, D, fileName) {
-  const slot = CU.data[P.id] = CU.data[P.id] || { parts: [], combine: false };
+  const slot = CU.data[P.id] = CU.data[P.id] || { parts: [], combine: true };   // several files → one combined file unless the user picks Separate
   if (!slot.parts) slot.parts = slot.rows ? [{ file: slot.file || '', rows: slot.rows }] : [];
+  D.rows.forEach(r => { r['@file'] = fileName; });
   slot.parts = slot.parts.filter(p => p.file !== fileName); slot.parts.push({ file: fileName, rows: D.rows });
   slot.H = D.H; delete slot.rows; delete slot.file; CU.sel = P.id;
   return slot;
@@ -4366,25 +4369,50 @@ async function cuIngest(file, tables, chip) {
 }
 EXT.ingest.push((file, wb, names, chip) => CU.list.length ? cuIngest(file, wb.worksheets.map(ws => sheetGrid(ws)), chip) : null);
 EXT.report.push((file, tables, text, chip) => CU.list.length ? cuIngest(file, tables, chip) : null);
-// last resort: any file with a detectable header table (CSV, TSV, HTML, xlsx) still reads — into a generic "Imported file" project the user can then shape
-EXT.fallback.push((file, tables, text, chip) => {
-  let best = null; (tables || []).forEach(tb => { const i = cuGuessHeader(tb.g); if (i >= 0 && !best) best = { tb, i }; });
+// any file with a header table → the generic "Imported file" project. The biggest table wins (Detail, not a 3-row Summary);
+// files with other headers ADD their columns (different transaction types combine; missing cells stay blank)
+const CU_SUMRE = /amount|amt|total|nett?\b|gross|payout|commission|fee|charge|jumlah|sales|value|\brm\b|debit|credit|paid|collect/i;
+function cuImport(file, tables, chip) {
+  let best = null; (tables || []).forEach(tb => { const i = cuGuessHeader(tb.g); if (i >= 0 && (!best || tb.g.length - i > best.tb.g.length - best.i)) best = { tb, i }; });
   if (!best) return null;
   const HH = best.tb.g[best.i].map(c => clean(c));
   const H = HH.filter(Boolean); if (H.length < 2) return null;
   let P = CU.list.find(p => p.id === 'IMPORT');
-  if (!P) { P = { id: 'IMPORT', name: 'Imported file', headKeys: [], cols: [], footer: false, title: '{NAME}' }; CU.list.push(P); }
-  const sig = H.join('|');
-  if (P.sig !== sig || !P.cols.length) {
-    const sample = best.tb.g[best.i + 1] || [];
-    P.rawH = H; P.headKeys = H.slice(0, Math.min(3, H.length)); P.sig = sig;
-    P.cols = H.map(h => ({ label: h, src: h, fmt: cuFmtOf(sample[HH.indexOf(h)]), total: false }));
-  }
-  const D = cuParse(P, tables); if (!D || !D.rows.length) return null;
-  const slot = cuAddPart(P, D, file.name); cuSave();
-  chip.module = 'X'; chip.ok = true; chip.warn = true; chip.kind = 'Imported · ' + P.name; chip.note = `${D.rows.length} rows · ${slot.parts.length} file${slot.parts.length === 1 ? '' : 's'} · open Custom Projects to pick/rename columns`;
+  if (!P) { P = { id: 'IMPORT', name: 'Imported file', headKeys: [], cols: [], footer: false, title: '{NAME}', style: 'navy' }; CU.list.push(P); }
+  const sample = best.tb.g[best.i + 1] || [], loaded = !!(CU.data.IMPORT && CU.data.IMPORT.parts && CU.data.IMPORT.parts.length);
+  const mk = h => { const fmt = cuFmtOf(sample[HH.indexOf(h)]); return { label: h, src: h, fmt, total: fmt === 'money' && CU_SUMRE.test(h) }; };   // amount-like columns get a TOTAL
+  if (!loaded || !P.cols.length) { P.rawH = H.slice(); P.cols = H.map(mk); }
+  else H.forEach(h => { if (!P.rawH.includes(h)) { P.rawH.push(h); if (!P.cols.some(c => c.src === h)) P.cols.push(mk(h)); } });
+  P.headKeys = H.slice(0, Math.min(3, H.length)); P.sig = H.join('|');
+  const D = cuParse({ headKeys: P.headKeys }, [best.tb]); if (!D || !D.rows.length) return null;
+  const slot = cuAddPart(P, D, file.name);
+  if (slot.parts.length > 1 && !P.cols.some(c => c.src === '@file')) P.cols.unshift({ label: 'Source File', src: '@file', fmt: 'text', total: false });
+  if (P.groupBy === undefined) P.groupBy = cuGuessGroup(P, slot);
+  cuSave();
+  chip.module = 'X'; chip.ok = true; chip.kind = 'Imported · ' + P.name; chip.note = `${D.rows.length} rows · ${slot.parts.length} file${slot.parts.length === 1 ? '' : 's'} · pick a template in Custom Projects`;
   return chip;
-});
+}
+EXT.fallback.push((file, tables, text, chip) => cuImport(file, tables, chip));
+// Custom Projects tab open → this file is for Custom Projects, whatever it is (xlsx any sheet, CSV/TSV/TXT, HTML/XLS report)
+EXT.custom = async (file, buf, chip) => {
+  const u = new Uint8Array(buf.slice(0, 2)); let tables;
+  if (u[0] === 0x50 && u[1] === 0x4b) tables = (await loadXlsx(buf)).worksheets.filter(w => w.state !== 'hidden' && w.state !== 'veryHidden').map(ws => sheetGrid(ws));
+  else if (u[0] === 0x25 && u[1] === 0x50) { chip.kind = 'PDF — not a table'; chip.note = 'Export the report as Excel/CSV and drop that'; return chip; }
+  else { const txt = new TextDecoder('utf-8').decode(buf); tables = looksCsv(file.name, txt) ? [parseCsv(txt)] : htmlTables(txt).tables; }
+  const r = (CU.list.length && await cuIngest(file, tables, chip)) || cuImport(file, tables, chip);
+  if (r) return r;
+  chip.kind = 'No table found'; chip.note = 'No header row followed by data in this file'; return chip;
+};
+// which column to sum the transactions by: a text column with a handful of repeating values (method / type / scheme / branch …)
+function cuGuessGroup(P, slot) {
+  const rows = slot.parts.flatMap(p => p.rows).slice(0, 5000), cand = [];
+  P.cols.forEach(c => {
+    if (c.fmt !== 'text' || c.src === '#' || /^=/.test(c.src)) return;
+    const vals = new Set(rows.map(r => clean(r[c.src])).filter(Boolean)); if (vals.size < 2 || vals.size > 60) return;
+    cand.push({ c, score: (/method|type|scheme|bank|psp|channel|category|branch|outlet|terminal|operator|product|status|mode|source/i.test(c.label) ? 100 : 0) - vals.size });
+  });
+  cand.sort((a, b) => b.score - a.score); return cand.length ? cand[0].c.label : '';
+}
 EXT.load.push(async () => { CU.list = await DB.get('customProjects', null) || []; });
 { const i = TABS.findIndex(t => t[0] === 'P'); TABS.splice(i < 0 ? TABS.length : i, 0, ['X', 'Custom Projects', 'Free-form reports · own format']); }
 
@@ -4466,25 +4494,46 @@ async function cuGenTpl(P, D) {
 // over 1,000,000 rows it continues on the next sheet (Excel's limit is 1,048,576 rows a sheet) with a GRAND TOTAL on the last.
 const CU_MAXR = 1000000;
 const cuX = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+// built-in looks, after common accounting-report practice: bold header and totals only, hairline rules instead of a full grid,
+// a light band on every other row, double underline under totals, numbers right-aligned, negatives in brackets
+// 50 looks: 24 colours × (solid header | light header) + Slate Minimal + Classic Grid; bands / totals / rules are tints of the colour
+const CU_PAL = [['navy', 'Corporate Navy', '1F3864'], ['emerald', 'Emerald Ledger', '1E5E3B'], ['teal', 'Teal Fintech', '0F766E'], ['violet', 'Violet', '5B21B6'], ['maroon', 'Maroon Audit', '7A1F2B'],
+  ['royal', 'Royal Blue', '1D4ED8'], ['sky', 'Sky', '0369A1'], ['indigo', 'Indigo', '3730A3'], ['plum', 'Plum', '6B21A8'], ['rose', 'Rose', 'BE123C'], ['crimson', 'Crimson', '991B1B'],
+  ['burnt', 'Burnt Orange', 'C2410C'], ['amber', 'Amber', 'B45309'], ['olive', 'Olive', '4D7C0F'], ['forest', 'Forest', '166534'], ['pine', 'Pine', '115E59'], ['ocean', 'Ocean', '155E75'],
+  ['steel', 'Steel', '334155'], ['charcoal', 'Charcoal', '1F2937'], ['mocha', 'Mocha', '78350F'], ['gold', 'Gold', '854D0E'], ['magenta', 'Magenta', 'A21CAF'], ['petrol', 'Petrol', '0E4D64'], ['berry', 'Berry', '831843']];
+const cuMix = (hex, t) => [0, 2, 4].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + 255 * t).toString(16).padStart(2, '0')).join('').toUpperCase();
+const CU_THEMES = [
+  ...CU_PAL.map(([id, name, c]) => ({ id, name, head: c, hf: 'FFFFFF', title: c, band: cuMix(c, 0.94), tot: cuMix(c, 0.82), grp: cuMix(c, 0.88), line: cuMix(c, 0.6) })),
+  ...CU_PAL.map(([id, name, c]) => ({ id: id + '-l', name: name + ' Light', head: cuMix(c, 0.85), hf: c, title: c, band: cuMix(c, 0.96), tot: cuMix(c, 0.85), grp: cuMix(c, 0.9), line: cuMix(c, 0.65), light: c })),
+  { id: 'slate', name: 'Slate Minimal', head: 'FFFFFF', hf: '111827', title: '111827', band: 'F7F7F8', tot: 'F3F4F6', grp: 'EEF0F2', line: 'D1D5DB', minimal: 1 },
+  { id: 'classic', name: 'Classic Grid', head: 'D9E1F2', hf: '000000', title: '000000', band: 'FFFFFF', tot: 'FFFFFF', grp: 'EDF1F9', line: '000000', grid: 1 },
+];
+const CU_LAYOUTS = [['flat', 'Register', 'one row per transaction'], ['group', 'Ledger by group', 'blocks per group with subtotals'], ['summary', 'Summary + Detail', 'summary sheet first, then every transaction']];
+const cuTheme = P => CU_THEMES.find(t => t.id === P.style) || CU_THEMES.find(t => t.id === (P.tpl ? 'classic' : 'navy'));
+// style ids: 1 header · 2-6 data (text money int pct date) · 7-11 the same on the band · 12 title · 13 note · 14 total number · 15 total label/blank · 16 bold · 17 group head · 18 total count
 const CU_XF = { text: 2, money: 3, int: 4, pct: 5, date: 6 };
-const CU_STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-  + '<numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>'
-  + '<fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font><font><i/><sz val="9"/><color rgb="FF667084"/><name val="Calibri"/></font></fonts>'
-  + '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/></patternFill></fill></fills>'
-  + '<borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/><diagonal/></border><border><left/><right/><top style="thin"/><bottom style="double"/><diagonal/></border></borders>'
-  + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="11">'
-  + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-  + '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
-  + '<xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'
-  + '<xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'
-  + '<xf numFmtId="1" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'
-  + '<xf numFmtId="10" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'
-  + '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'
-  + '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
-  + '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
-  + '<xf numFmtId="4" fontId="1" fillId="0" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/>'
-  + '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
-  + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+function cuStyles(T) {
+  const line = T.grid ? '<left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/>' : `<left/><right/><top/><bottom style="hair"><color rgb="FF${T.line}"/></bottom>`;
+  const fmts = [49, 165, 3, 10, 164], al = ['', ' applyAlignment="1"><alignment horizontal="right"/></xf', ' applyAlignment="1"><alignment horizontal="right"/></xf', ' applyAlignment="1"><alignment horizontal="right"/></xf', ' applyAlignment="1"><alignment horizontal="center"/></xf'];
+  const dx = (fill) => fmts.map((f, i) => `<xf numFmtId="${f}" fontId="0" fillId="${fill}" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyFill="1"${al[i] ? al[i] + '>' : '/>'}`.replace('</xf>', '</xf>')).join('');
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + '<numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="#,##0.00;(#,##0.00);&quot;-&quot;"/></numFmts>'
+    + `<fonts count="5"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><color rgb="FF${T.hf}"/><name val="Calibri"/></font><font><b/><sz val="15"/><color rgb="FF${T.title}"/><name val="Calibri"/></font><font><i/><sz val="9"/><color rgb="FF667084"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts>`
+    + `<fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.head}"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.band}"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.tot}"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.grp}"/></patternFill></fill></fills>`
+    + `<borders count="4"><border><left/><right/><top/><bottom/><diagonal/></border><border>${line}<diagonal/></border><border><left/><right/><top style="thin"/><bottom style="double"/><diagonal/></border><border><left/><right/><top/><bottom style="medium"><color rgb="FF${T.minimal ? '111827' : T.light || T.head}"/></bottom><diagonal/></border></borders>`
+    + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="19">'
+    + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+    + `<xf numFmtId="0" fontId="1" fillId="2" borderId="${T.grid ? 1 : 3}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+    + dx(0) + dx(3)
+    + '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+    + '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+    + '<xf numFmtId="165" fontId="4" fillId="4" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>'
+    + '<xf numFmtId="0" fontId="4" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
+    + '<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+    + '<xf numFmtId="0" fontId="4" fillId="5" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+    + '<xf numFmtId="3" fontId="4" fillId="4" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>'
+    + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+}
 // one cell as XML: numbers raw, dates as serial, text inline, formulas with their cached result
 function cuCell(ref, v, s, f) {
   if (v instanceof Date) v = v.getTime() / 864e5 + 25569;
@@ -4510,51 +4559,81 @@ async function cuZip(files) {   // files: [[name, Uint8Array[] chunks]]
   e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cs, true); e.setUint32(16, off, true);
   return new Blob([...out, ...cen, e.buffer], { type: XLSX_MIME });
 }
+// group key of a row for the ledger / summary (dates group by day, text by value; blank → "(blank)")
+const cuKey = v => v instanceof Date ? dmyStr(fromJsDate(v)) : clean(v) || '(blank)';
+// the sheets of one report: [name, xml chunks, filter range or null]
+function cuSheetXml(T, P, title, sub, head, body, widths, extra) {
+  const enc = new TextEncoder(), chunks = [], h0 = 4, L = k => colL(k + 1), n = head.length;
+  let buf = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="${h0}" topLeftCell="A${h0 + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>`
+    + `<row r="1" ht="22" customHeight="1">${cuCell('A1', title, 12)}</row><row r="2">${cuCell('A2', sub, 13)}</row>`
+    + `<row r="${h0}" ht="30" customHeight="1">${head.map((t, k) => cuCell(L(k) + h0, t, 1)).join('')}</row>`;
+  let r = h0 + 1;
+  const put = cells => { buf += `<row r="${r}">${cells.map(([v, s, f], k) => cuCell(L(k) + r, v, s, f && f.replace(/#/g, r))).join('')}</row>`; r++; if (buf.length > 4e6) { chunks.push(enc.encode(buf)); buf = ''; } };
+  const last = body(put, () => r);
+  buf += `</sheetData>${extra && extra.filter ? `<autoFilter ref="A${h0}:${L(n - 1)}${extra.filter}"/>` : ''}<pageMargins left="0.4" right="0.4" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="${n > 7 ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="0"/><headerFooter><oddFooter>&amp;L${cuX(title).slice(0, 60)}&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter></worksheet>`;
+  chunks.push(enc.encode(buf)); return { chunks, last };
+}
 async function cuGen(P, D) {
   D = D || cuView(P) || { rows: [], file: '' };
-  if (P.tpl && P.tpl.buf && D.rows.length <= 50000) return cuGenTpl(P, D);   // shortcut: a template over 50k rows gets the plain layout (ExcelJS cannot hold it), upgrade = stream into the template's sheet XML
-  const R = cuRows(P, D), n = P.cols.length, L = k => colL(k + 1), h0 = 4, enc = new TextEncoder();
+  const useTpl = P.tpl && P.tpl.buf && (P.style ? P.style === 'tpl' : true);
+  if (useTpl && D.rows.length <= 50000) return cuGenTpl(P, D);   // shortcut: a template over 50k rows gets the built-in look (ExcelJS cannot hold it), upgrade = stream into the template's sheet XML
+  const T = cuTheme(P.style === 'tpl' ? { style: 'classic' } : P), R = cuRows(P, D), n = P.cols.length, L = k => colL(k + 1), h0 = 4;
   const fx = P.cols.map(c => { if (!/^=/.test(c.src)) return null; const refs = [...c.src.matchAll(/\[([^\]]+)\]/g)].map(m => m[1]); return refs.every(f => P.cols.some(x => x.label === f)) ? c.src.slice(1) : null; });
   const colOf = {}; P.cols.forEach((c, k) => colOf[c.label] = L(k));
+  const fRow = k => fx[k] && fx[k].replace(/\[([^\]]+)\]/g, (m, f) => colOf[f] + '#');
   const tot = P.cols.map((c, k) => c.total ? k : -1).filter(k => k >= 0), lk = tot.length ? Math.max(0, tot[0] - 1) : 0;
-  const nSheets = Math.max(1, Math.ceil(R.length / CU_MAXR)), base = cuSafe(P.code || P.name).replace(/[\[\]*?:/\\']/g, '').slice(0, 25) || 'Report';
-  const names = Array.from({ length: nSheets }, (_, i) => nSheets === 1 ? base : `${base} ${i + 1}`), totRow = [];
-  const zip = [], title = (P.title || P.name).replace('{NAME}', P.name);
-  for (let si = 0; si < nSheets; si++) {
-    const part = R.slice(si * CU_MAXR, (si + 1) * CU_MAXR), last = h0 + part.length, tr = last + 1, chunks = [];
-    let buf = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"><pane ySplit="${h0}" topLeftCell="A${h0 + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${P.cols.map((c, k) => `<col min="${k + 1}" max="${k + 1}" width="${c.w || Math.max(c.fmt === 'money' ? 15 : 10, Math.min(40, c.label.length + 4))}" customWidth="1"/>`).join('')}</cols><sheetData>`
-      + `<row r="1">${cuCell('A1', title + (nSheets > 1 ? ` (${si + 1}/${nSheets})` : ''), 7)}</row><row r="2">${cuCell('A2', 'Source: ' + D.file, 8)}</row>`
-      + `<row r="${h0}">${P.cols.map((c, k) => cuCell(L(k) + h0, c.label, 1)).join('')}</row>`;
-    for (let i = 0; i < part.length; i++) {
-      const r = h0 + 1 + i, o = part[i];
-      buf += `<row r="${r}">`;
-      for (let k = 0; k < n; k++) { const c = P.cols[k]; buf += cuCell(L(k) + r, o[c.label], CU_XF[c.fmt] || 2, fx[k] && fx[k].replace(/\[([^\]]+)\]/g, (m, f) => colOf[f] + r)); }
-      buf += '</row>';
-      if (buf.length > 4e6) { chunks.push(enc.encode(buf)); buf = ''; if (i % 50000 === 0) await tick(); }
-    }
-    if (tot.length) {
-      buf += `<row r="${tr}">${tot.includes(lk) ? '' : cuCell(L(lk) + tr, 'TOTAL', 9)}`;
-      tot.forEach(k => { const s = ROUND(part.reduce((a, o) => a + (+o[P.cols[k].label] || 0), 0), 2); buf += cuCell(L(k) + tr, s, 9, `SUM(${L(k)}${h0 + 1}:${L(k)}${last})`); });
-      buf += '</row>'; totRow.push(tr);
-    }
-    let fr = tr + 3;
-    if (tot.length && nSheets > 1 && si === nSheets - 1) {   // across sheets: one grand total adding each sheet's TOTAL row
-      const gr = tr + 2; buf += `<row r="${gr}">${tot.includes(lk) ? '' : cuCell(L(lk) + gr, 'GRAND TOTAL', 9)}`;
-      tot.forEach(k => { const s = ROUND(R.reduce((a, o) => a + (+o[P.cols[k].label] || 0), 0), 2); buf += cuCell(L(k) + gr, s, 9, names.map((nm, j) => `'${nm}'!${L(k)}${totRow[j]}`).join('+')); });
-      buf += '</row>'; fr = gr + 3;
-    }
-    if (P.footer !== false && si === nSheets - 1) { const mid = Math.max(1, Math.floor(n / 2)), end = Math.max(mid + 1, n - 1); buf += `<row r="${fr}">${[['PREPARED BY :', 0], ['CHECKED BY :', mid], ['APPROVED BY :', end]].map(([t, k]) => cuCell(L(k) + fr, t, 10)).join('')}</row>`; }
-    buf += `</sheetData><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="${n > 8 ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="0"/></worksheet>`;
-    chunks.push(enc.encode(buf));
-    zip.push([`xl/worksheets/sheet${si + 1}.xml`, chunks]);
+  const widths = P.cols.map(c => c.w || Math.max(c.fmt === 'money' ? 15 : c.fmt === 'date' ? 12 : 10, Math.min(40, c.label.length + 4)));
+  const head = P.cols.map(c => c.label), title = (P.title || P.name).replace('{NAME}', P.name), src = 'Source: ' + D.file + ' · ' + R.length.toLocaleString('en-MY') + ' transactions';
+  const grouped = !!P.groupBy && P.cols.some(c => c.label === P.groupBy);
+  const layout = grouped ? (P.layout || 'summary') : 'flat';
+  const sum = (rows, k) => ROUND(rows.reduce((a, o) => a + (+o[P.cols[k].label] || 0), 0), 2);
+  const dataCells = (o, band) => P.cols.map((c, k) => [o[c.label], (CU_XF[c.fmt] || 2) + (band ? 5 : 0), fRow(k)]);
+  const totCells = (label, rows, rng, fn) => P.cols.map((c, k) => tot.includes(k) ? [sum(rows, k), 14, `${fn === 'SUM' ? 'SUM(' : 'SUBTOTAL(9,'}${L(k)}${rng[0]}:${L(k)}${rng[1]})`] : k === lk ? [label, 15] : [null, 15]);
+  const sheets = [], base = cuSafe(P.code || P.name).replace(/[\[\]*?:/\\'#]/g, '').slice(0, 25) || 'Report';
+  // SUMMARY: one line per group — count + each TOTAL column (formulas over the detail sheet when it is one sheet)
+  let groups = null;
+  if (grouped) { const m = new Map(); R.forEach(o => { const k = cuKey(o[P.groupBy]); (m.get(k) || m.set(k, []).get(k)).push(o); }); groups = [...m].sort((a, b) => { const da = anyDate(a[0]), db = anyDate(b[0]); return da && db ? (da.y - db.y || da.m - db.m || da.d - db.d) : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
+  if (layout === 'summary' || layout === 'group') {
+    const sh = [P.groupBy, 'Transactions', ...tot.map(k => P.cols[k].label)];
+    const x = cuSheetXml(T, P, title + ' — Summary', `By ${P.groupBy} · ${groups.length} group${groups.length === 1 ? '' : 's'} · ${D.file}`, sh, (put, at) => {
+      const s0 = at(); groups.forEach(([k, rows], i) => put([[k, 2 + (i % 2 ? 5 : 0)], [rows.length, 4 + (i % 2 ? 5 : 0)], ...tot.map(t => [sum(rows, t), 3 + (i % 2 ? 5 : 0)])]));
+      const e = at() - 1; put([['TOTAL', 15], [R.length, 18, `SUM(B${s0}:B${e})`], ...tot.map((t, j) => [sum(R, t), 14, `SUM(${L(j + 2)}${s0}:${L(j + 2)}${e})`])]); return e;
+    }, [Math.max(18, Math.min(40, (P.groupBy || '').length + 6)), 13, ...tot.map(() => 16)]);
+    sheets.push(['Summary', x.chunks, null]);
   }
-  const ct = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
-  zip.unshift(['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${ct}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${ct}.styles+xml"/>${names.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${ct}.worksheet+xml"/>`).join('')}</Types>`]);
-  zip.push(['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>']);
-  zip.push(['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((nm, i) => `<sheet name="${cuX(nm)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets><calcPr fullCalcOnLoad="1"/></workbook>`]);
-  zip.push(['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${nSheets + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`]);
-  zip.push(['xl/styles.xml', CU_STYLES]);
-  return cuZip(zip.map(([n, x]) => [n, typeof x === 'string' ? [new TextEncoder().encode(x)] : x]));
+  if (layout === 'group' && R.length <= CU_MAXR) {
+    // ledger: a shaded heading per group, its transactions, a SUBTOTAL line; the grand total uses SUBTOTAL too so subtotals are not counted twice
+    const x = cuSheetXml(T, P, title, src, head, (put, at) => {
+      const s0 = at();
+      groups.forEach(([k, rows]) => { put(P.cols.map((c, j) => j === 0 ? [`${P.groupBy}: ${k}  (${rows.length})`, 17] : [null, 17])); const a = at(); rows.forEach((o, i) => put(dataCells(o, i % 2))); put(totCells('Subtotal', rows, [a, at() - 1], 'SUBTOTAL')); });
+      const e = at() - 1; put([]); put(totCells('GRAND TOTAL', R, [s0, e], 'SUBTOTAL')); return e;
+    }, widths);
+    sheets.push([base, x.chunks, null]);
+  } else {
+    const nS = Math.max(1, Math.ceil(R.length / CU_MAXR)), names = Array.from({ length: nS }, (_, i) => nS === 1 ? base : `${base} ${i + 1}`), totRow = [];
+    for (let si = 0; si < nS; si++) {
+      const part = R.slice(si * CU_MAXR, (si + 1) * CU_MAXR);
+      const x = cuSheetXml(T, P, title + (nS > 1 ? ` (${si + 1}/${nS})` : ''), src, head, (put, at) => {
+        const s0 = at(); for (let i = 0; i < part.length; i++) put(dataCells(part[i], i % 2));
+        const e = at() - 1; if (tot.length) { totRow.push(at()); put(totCells('TOTAL', part, [s0, e], 'SUM')); }
+        if (tot.length && nS > 1 && si === nS - 1) { put([]); put(P.cols.map((c, k) => tot.includes(k) ? [sum(R, k), 14, names.map((nm, j) => `'${nm}'!${L(k)}${totRow[j]}`).join('+')] : k === lk ? ['GRAND TOTAL', 15] : [null, 15])); }
+        if (P.footer !== false && si === nS - 1) { put([]); put([]); const mid = Math.max(1, Math.floor(n / 2)), end = Math.max(mid + 1, n - 1), row = []; [['PREPARED BY :', 0], ['CHECKED BY :', mid], ['APPROVED BY :', end]].forEach(([t, k]) => { row[k] = [t, 16]; }); put(Array.from(row, v => v || [null, 0])); }
+        return e;
+      }, widths, { filter: h0 + part.length });
+      sheets.push([names[si], x.chunks, `$A$${h0}:$${L(n - 1)}$${h0 + part.length}`]);
+    }
+  }
+  const ct = 'application/vnd.openxmlformats-officedocument.spreadsheetml', te = new TextEncoder(), rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const defs = sheets.map(([nm, , f], i) => (f ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${cuX(nm)}'!${f}</definedName>` : '') + `<definedName name="_xlnm.Print_Titles" localSheetId="${i}">'${cuX(nm)}'!$${h0}:$${h0}</definedName>`).join('');
+  const files = [
+    ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${ct}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${ct}.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${ct}.worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${rel}"><sheets>${sheets.map(([nm], i) => `<sheet name="${cuX(nm)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets><definedNames>${defs}</definedNames><calcPr fullCalcOnLoad="1"/></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${rel}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${rel}/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', cuStyles(T)],
+    ...sheets.map(([, ch], i) => [`xl/worksheets/sheet${i + 1}.xml`, ch]),
+  ];
+  return cuZip(files.map(([nm, x]) => [nm, typeof x === 'string' ? [te.encode(x)] : x]));
 }
 const cuToday = () => { const d = new Date(); return `${String(d.getFullYear()).slice(2)}${pad(d.getMonth() + 1)}${pad(d.getDate())}`; };
 const cuSafe = s => String(s || '').replace(/[\\/:*?"<>|]+/g, '');
@@ -4574,6 +4653,42 @@ async function cuDownload(P) {
   saveBlob(cuSafe(cuSafe(P.code || P.name) + '_' + cuToday() + '_' + V.parts.length + 'files') + '.zip', blob);
 }
 
+// house formats = every built-in output template in the Template Library (Daily Settlement, Sales Report, TBS / TCT Masterlist …)
+function cuHouse() {
+  const out = []; if (typeof TL_GROUPS === 'undefined') return out;
+  TL_GROUPS().forEach(([g, title, O]) => { if (O) Object.entries(O).forEach(([k, T]) => { if (tlIsT(T)) out.push({ id: g + ':' + k, name: `${title.replace(/ — .*/, '')} · ${tlDesc(k, T)}`, T }); }); });
+  return out;
+}
+function cuSwatch(T, on) {
+  const row = (bg, cells, st = '') => `<div style="display:flex;gap:2px;padding:2px 4px;background:#${bg};${st}">${cells}</div>`, bar = (w, c) => `<span style="height:5px;width:${w}%;border-radius:2px;background:${c}"></span>`;
+  const txt = T.minimal ? '#111827' : '#' + T.hf, dim = '#94a3b8', edge = T.minimal ? '111827' : T.light || T.head;
+  return `<div style="width:118px;border:${on ? '2px solid #' + edge : '1px solid #e5e7eb'};border-radius:10px;overflow:hidden;background:#fff;box-shadow:${on ? '0 4px 14px rgba(0,0,0,.15)' : 'none'}">
+    <div style="padding:5px 6px 3px;font:700 9px sans-serif;color:#${T.title}">${esc(T.name)}</div>
+    ${row(T.head, bar(30, txt) + bar(25, txt) + bar(35, txt), T.minimal || T.light ? 'border-bottom:2px solid #' + edge : '')}
+    ${[0, 1, 2, 3].map(i => row(i % 2 ? T.band : 'FFFFFF', bar(30, dim) + bar(25, dim) + `<span style="flex:1"></span>` + bar(20, '#64748b'), T.grid ? 'border-bottom:1px solid #cbd5e1' : `border-bottom:1px dotted #${T.line}`)).join('')}
+    ${row(T.tot, bar(25, '#334155') + `<span style="flex:1"></span>` + bar(25, '#0f172a'), 'border-top:1px solid #334155;border-bottom:3px double #334155')}
+  </div>`;
+}
+function cuPicker(P, R) {
+  const cur = P.style || (P.tpl ? 'tpl' : 'navy'), house = cuHouse(), grpCols = P.cols.filter(c => c.fmt === 'text' || c.fmt === 'date' || c.src === '@file');
+  let h = `<div class="card" style="margin:10px 0;padding:12px"><h3 style="margin:0 0 8px">Template <span class="pill">${CU_THEMES.length} looks + ${house.length} house formats</span> <span class="hint">pick the look of the Excel you download</span></h3>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;max-height:330px;overflow:auto;padding:2px">${CU_THEMES.map(T => `<button class="lnk" style="padding:0;border:0;background:none;cursor:pointer" data-act="custy" data-v="${T.id}" title="${esc(T.name)}">${cuSwatch(T, cur === T.id)}</button>`).join('')}
+  ${P.tpl ? `<button class="lnk" data-act="custy" data-v="tpl" style="width:150px;border:${cur === 'tpl' ? '2px solid #111' : '1px dashed #94a3b8'};border-radius:10px;padding:8px;text-align:left;background:#fff;cursor:pointer"><b style="font-size:11px">Your template</b><br><small>${esc(P.tpl.name)}</small><br><small class="hint">your own layout is filled${R.length > 50000 ? ' — over 50k rows uses Corporate Navy' : ''}</small></button>` : ''}</div>
+  <div class="row" style="align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap">
+    <label class="fld">House format (from Template Library)<select class="in" data-act="cuhouse" style="min-width:320px"><option value="">— choose to use one of your report formats —</option>${house.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+    <label class="btn sm">⬆ Upload my own template (.xlsx)<input type="file" accept=".xlsx" hidden data-act="cutplsel"></label>
+  </div>
+  <div class="row" style="align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap">
+    <label class="fld">Summarise by<select class="in" data-act="cugrp"><option value="">— no grouping —</option>${grpCols.map(c => `<option ${P.groupBy === c.label ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select></label>
+    <div class="seg">${CU_LAYOUTS.map(([id, nm, d]) => `<button class="${(P.groupBy ? (P.layout || 'summary') : 'flat') === id ? 'on' : ''}" data-act="culay" data-v="${id}" ${id !== 'flat' && !P.groupBy ? 'disabled title="Choose Summarise by first"' : `title="${d}"`}>${nm}</button>`).join('')}</div>
+  </div>`;
+  if (P.groupBy && P.cols.some(c => c.label === P.groupBy)) {
+    const tot = P.cols.filter(c => c.total), m = new Map(); R.forEach(o => { const k = cuKey(o[P.groupBy]); const g = m.get(k) || m.set(k, { n: 0, t: tot.map(() => 0) }).get(k); g.n++; tot.forEach((c, j) => { g.t[j] += +o[c.label] || 0; }); });
+    const G = [...m].sort((a, b) => b[1].n - a[1].n), f2 = v => v.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    h += `<div class="scroll" style="max-height:260px;margin-top:8px"><table class="t dense"><tr><th>${esc(P.groupBy)}</th><th class="r">Transactions</th>${tot.map(c => `<th class="r">${esc(c.label)}</th>`).join('')}</tr>${G.slice(0, 40).map(([k, g]) => `<tr><td>${esc(k)}</td><td class="r">${g.n.toLocaleString('en-MY')}</td>${g.t.map(v => `<td class="r">${f2(v)}</td>`).join('')}</tr>`).join('')}<tr><th>TOTAL · ${G.length} groups</th><th class="r">${R.length.toLocaleString('en-MY')}</th>${tot.map((c, j) => `<th class="r">${f2(G.reduce((a, x) => a + x[1].t[j], 0))}</th>`).join('')}</tr></table></div>${G.length > 40 ? `<p class="hint">Top 40 of ${G.length} groups shown; the Excel has all.</p>` : ''}`;
+  }
+  return h + '</div>';
+}
 EXT.render.X = function renderX() {
   if (!CU.list.length) { panel().innerHTML = empty('No custom projects yet', 'Create a project in Projects & Templates → "Custom projects", upload a sample raw file, choose the columns. Then drop raw files here.'); return; }
   if (!CU.list.some(p => p.id === CU.sel)) CU.sel = CU.list[0].id;
@@ -4586,6 +4701,7 @@ EXT.render.X = function renderX() {
   const R = CU.memo.R, tot = P.cols.filter(c => c.total), multi = V.parts.length > 1;
   h += `<section class="card"><h3>${esc(P.name)} <span class="pill">${R.length} rows · ${esc(V.file)}</span></h3>
   <div class="stats">${tot.map(c => stat('TOTAL ' + esc(c.label), (R.reduce((a, o) => a + (+o[c.label] || 0), 0)).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))).join('')}</div>`;
+  h += cuPicker(P, R);
   if (multi) h += `<div class="fl"><b>${V.parts.length} files</b> loaded${P.tpl ? ' · fills your template' : ''}<span class="sp"></span><label class="pill" style="cursor:pointer"><input type="radio" name="cucomb" data-act="cucomb" data-v="0" ${V.combine ? '' : 'checked'}> Separate (one file each → ZIP)</label><label class="pill" style="cursor:pointer"><input type="radio" name="cucomb" data-act="cucomb" data-v="1" ${V.combine ? 'checked' : ''}> Combine (all in one)</label><button class="lnk" data-act="cuclr">Clear files</button></div>
   <div class="scroll"><table class="t dense"><tr><th>#</th><th>File</th><th class="r">Rows</th></tr>${V.parts.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.file)}</td><td class="r">${p.rows.length}</td></tr>`).join('')}</table></div>`;
   h += `<div class="scroll tall"><table class="t dense"><tr>${P.cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr>${R.slice(0, 200).map(o => `<tr>${P.cols.map(c => { const v = o[c.label]; return `<td class="${typeof v === 'number' ? 'r' : ''}">${v instanceof Date ? dmyStr(fromJsDate(v)) : typeof v === 'number' && c.fmt === 'money' ? fmtC(Math.round(v * 100)) : esc(v == null ? '' : v)}</td>`; }).join('')}</tr>`).join('')}</table></div>
@@ -4599,7 +4715,7 @@ EXT.projSections.push(() => {
   <div class="seg" style="flex-wrap:wrap">${CU.list.map(p => `<button class="${p.id === CU.edit ? 'on' : ''}" data-act="cuedit" data-v="${p.id}"><b>${esc(p.name)}</b></button>`).join('')}</div>
   <form class="row add" data-act="cuadd"><input class="in w" name="name" placeholder="New project name (e.g. Terminal XYZ)" required><button class="btn sm">+ Custom project</button></form>`;
   if (P) {
-    const opts = ['#', ...(P.rawH || [])];
+    const opts = ['#', '@file', ...(P.rawH || [])];
     h += `<div class="row"><label class="fld">Name<input class="in w" data-act="cuf" data-f="name" value="${esc(P.name)}"></label><label class="fld">Report title<input class="in w" data-act="cuf" data-f="title" value="${esc(P.title || '')}" placeholder="{NAME}"></label><label class="fld">File name<input class="in" data-act="cuf" data-f="fname" value="${esc(P.fname || '{NAME}_{TODAY}')}"></label></div>
     <div class="row"><label class="fld">Identifying headers (separate with ;)<input class="in w" data-act="cuf" data-f="headKeys" value="${esc((P.headKeys || []).join('; '))}"></label><label class="fld">Raw file name contains (optional)<input class="in" data-act="cuf" data-f="fileHas" value="${esc(P.fileHas || '')}"></label></div>
     <div class="row" style="align-items:center;gap:10px"><label class="btn sm">1 · Sample raw (your data file)<input type="file" accept=".xlsx,.xls,.html,.htm,.csv,.tsv,.txt" hidden data-act="curaw"></label><label class="btn sm">2 · Sample template (your output file)<input type="file" accept=".xlsx" hidden data-act="cutpl"></label>${P.tpl ? `<span class="pill okp">Template: ${esc(P.tpl.name)} ✓</span><button class="x" data-act="cutplclr" title="Remove template">×</button>` : `<span class="hint">Optional: drop your own Excel layout — the data fills it (title, headers, totals, signatures kept). Without one, a plain table is built.</span>`}</div>
@@ -4610,9 +4726,12 @@ EXT.projSections.push(() => {
   }
   return h + '</section>';
 });
-document.addEventListener('submit', async e => { if (e.target.dataset.act !== 'cuadd') return; e.preventDefault(); const name = clean(e.target.name.value); const p = { id: 'C' + Date.now().toString(36).toUpperCase(), name, headKeys: [], cols: [], footer: true }; CU.list.push(p); CU.edit = p.id; await cuSave(); renderAll(); });
+document.addEventListener('submit', async e => { if (e.target.dataset.act !== 'cuadd') return; e.preventDefault(); const name = clean(e.target.name.value); const p = { id: 'C' + Date.now().toString(36).toUpperCase(), name, headKeys: [], cols: [], footer: true, style: 'navy' }; CU.list.push(p); CU.edit = p.id; await cuSave(); renderAll(); });
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act, P = CU.list.find(p => p.id === CU.edit);
+  const Q = CU.list.find(p => p.id === CU.sel);
+  if (a === 'custy' && Q) { if (b.dataset.v !== 'tpl' && Q.style === 'tpl' && Q.colsTheme) { Q.cols = Q.colsTheme; delete Q.colsTheme; } Q.style = b.dataset.v; await cuSave(); renderAll(); return; }   // back to a built-in look → the columns from before the template
+  if (a === 'culay' && Q) { Q.layout = b.dataset.v; if (b.dataset.v === 'flat') Q.groupBy = Q.groupBy || ''; await cuSave(); renderAll(); return; }
   if (a === 'cusel') { CU.sel = b.dataset.v; renderAll(); }
   else if (a === 'cuedit') { CU.edit = b.dataset.v; renderAll(); }
   else if (a === 'cudl') { const Q = CU.list.find(p => p.id === CU.sel); await busy('Building…', async () => cuDownload(Q)); }
@@ -4626,6 +4745,23 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', async e => {
   const t = e.target;
+  const Q = CU.list.find(p => p.id === CU.sel);
+  if (t.dataset.act === 'cugrp' && Q) { Q.groupBy = t.value; if (t.value && (!Q.layout || Q.layout === 'flat')) Q.layout = 'summary'; await cuSave(); renderAll(); return; }
+  if (t.dataset.act === 'cuhouse' && Q && t.value) {
+    if (Q.style !== 'tpl') Q.colsTheme = JSON.parse(JSON.stringify(Q.cols));
+    const x = cuHouse().find(y => y.id === t.value); if (!x) return;
+    let buf, err; try { buf = await (await tlToXlsx(x.name.replace(/[*?:\/\[\]]/g, ' ').replace(/\s+/g, ' ').trim(), x.T)).arrayBuffer(); err = await cuTemplate(Q, buf, x.name + '.xlsx'); } catch (e) { err = 'This format cannot be used as a table template: ' + e.message; }
+    if (err) { toast(err, 'bad'); return; }
+    Q.style = 'tpl'; await cuSave(); const m = Q.cols.filter(c => (Q.rawH || []).includes(c.src) || c.src === '#').length;
+    toast(`"${x.name}" in use — ${m} of ${Q.cols.length} columns matched your data; set the others in Projects & Templates → Custom projects`, m < Q.cols.length ? 'warn' : 'ok'); renderAll(); return;
+  }
+  if (t.dataset.act === 'cutplsel' && Q && t.files[0]) {
+    if (Q.style !== 'tpl') Q.colsTheme = JSON.parse(JSON.stringify(Q.cols));
+    const f = t.files[0], buf = await f.arrayBuffer(), u = new Uint8Array(buf.slice(0, 2));
+    if (!(u[0] === 0x50 && u[1] === 0x4b)) { toast('Please upload an .xlsx template', 'bad'); t.value = ''; return; }
+    const err = await cuTemplate(Q, buf, f.name); if (err) { toast(err, 'bad'); t.value = ''; return; }
+    Q.style = 'tpl'; await cuSave(); toast(`Template "${f.name}" in use`); t.value = ''; renderAll(); return;
+  }
   if (t.dataset.act === 'cucomb') { const d = CU.data[CU.sel]; if (d) { d.combine = t.dataset.v === '1'; renderAll(); } return; }
   const P = CU.list.find(p => p.id === CU.edit); if (!P) return;
   if (t.dataset.act === 'cuf') { const f = t.dataset.f; P[f] = f === 'headKeys' ? t.value.split(';').map(clean).filter(Boolean) : f === 'footer' ? t.checked : t.value; await cuSave(); renderAll(); }
@@ -8131,7 +8267,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.9';
+const SE_VER = 'v1.10';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
