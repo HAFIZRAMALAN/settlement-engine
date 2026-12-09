@@ -4497,42 +4497,64 @@ const cuX = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 // built-in looks, after common accounting-report practice: bold header and totals only, hairline rules instead of a full grid,
 // a light band on every other row, double underline under totals, numbers right-aligned, negatives in brackets
 // 50 looks: 24 colours × (solid header | light header) + Slate Minimal + Classic Grid; bands / totals / rules are tints of the colour
-const CU_PAL = [['navy', 'Corporate Navy', '1F3864'], ['emerald', 'Emerald Ledger', '1E5E3B'], ['teal', 'Teal Fintech', '0F766E'], ['violet', 'Violet', '5B21B6'], ['maroon', 'Maroon Audit', '7A1F2B'],
-  ['royal', 'Royal Blue', '1D4ED8'], ['sky', 'Sky', '0369A1'], ['indigo', 'Indigo', '3730A3'], ['plum', 'Plum', '6B21A8'], ['rose', 'Rose', 'BE123C'], ['crimson', 'Crimson', '991B1B'],
-  ['burnt', 'Burnt Orange', 'C2410C'], ['amber', 'Amber', 'B45309'], ['olive', 'Olive', '4D7C0F'], ['forest', 'Forest', '166534'], ['pine', 'Pine', '115E59'], ['ocean', 'Ocean', '155E75'],
-  ['steel', 'Steel', '334155'], ['charcoal', 'Charcoal', '1F2937'], ['mocha', 'Mocha', '78350F'], ['gold', 'Gold', '854D0E'], ['magenta', 'Magenta', 'A21CAF'], ['petrol', 'Petrol', '0E4D64'], ['berry', 'Berry', '831843']];
+// 10 designs that differ in structure (title block, font, header, rules, totals, group heads), each in 5 colours = 50 looks.
+// Built on common accounting-report practice: bold header and totals only, light rules, right-aligned numbers, negatives in brackets.
 const cuMix = (hex, t) => [0, 2, 4].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + 255 * t).toString(16).padStart(2, '0')).join('').toUpperCase();
-const CU_THEMES = [
-  ...CU_PAL.map(([id, name, c]) => ({ id, name, head: c, hf: 'FFFFFF', title: c, band: cuMix(c, 0.94), tot: cuMix(c, 0.82), grp: cuMix(c, 0.88), line: cuMix(c, 0.6) })),
-  ...CU_PAL.map(([id, name, c]) => ({ id: id + '-l', name: name + ' Light', head: cuMix(c, 0.85), hf: c, title: c, band: cuMix(c, 0.96), tot: cuMix(c, 0.85), grp: cuMix(c, 0.9), line: cuMix(c, 0.65), light: c })),
-  { id: 'slate', name: 'Slate Minimal', head: 'FFFFFF', hf: '111827', title: '111827', band: 'F7F7F8', tot: 'F3F4F6', grp: 'EEF0F2', line: 'D1D5DB', minimal: 1 },
-  { id: 'classic', name: 'Classic Grid', head: 'D9E1F2', hf: '000000', title: '000000', band: 'FFFFFF', tot: 'FFFFFF', grp: 'EDF1F9', line: '000000', grid: 1 },
+const CU_DESIGNS = [
+  { id: 'corp', name: 'Corporate', note: 'solid header · zebra rows · double-underline total', font: 'Calibri', hd: 'solid', body: 'zebra', total: 'double', top: 'plain',
+    pal: [['navy', 'Navy', '1F3864'], ['emerald', 'Emerald', '1E5E3B'], ['teal', 'Teal', '0F766E'], ['violet', 'Violet', '5B21B6'], ['maroon', 'Maroon', '7A1F2B']] },
+  { id: 'soft', name: 'Soft Light', note: 'pastel header · coloured underline · airy rows', font: 'Segoe UI', hd: 'tint', body: 'zebra', total: 'double', top: 'plain', rowH: 17,
+    pal: [['royal-l', 'Royal', '1D4ED8'], ['sky-l', 'Sky', '0369A1'], ['rose-l', 'Rose', 'BE123C'], ['amber-l', 'Amber', 'B45309'], ['olive-l', 'Olive', '4D7C0F']] },
+  { id: 'banner', name: 'Banner', note: 'full-width colour title band · tinted header · total bar', font: 'Calibri', hd: 'tint', body: 'hair', total: 'bar', top: 'banner',
+    pal: [['banner-indigo', 'Indigo', '3730A3'], ['banner-crimson', 'Crimson', '991B1B'], ['banner-forest', 'Forest', '166534'], ['banner-ocean', 'Ocean', '155E75'], ['banner-berry', 'Berry', '831843']] },
+  { id: 'stmt', name: 'Bank Statement', note: 'serif · centred letterhead · ruled header, no fills · boxed total', font: 'Cambria', hd: 'line', body: 'plain', total: 'box', top: 'letter', upper: 1,
+    pal: [['stmt-navy', 'Navy', '1E3A5F'], ['stmt-burgundy', 'Burgundy', '7A1F2B'], ['stmt-forest', 'Forest', '1E4D2B'], ['stmt-charcoal', 'Charcoal', '262626'], ['stmt-gold', 'Gold', '7C5A10']] },
+  { id: 'kpi', name: 'Dashboard', note: 'KPI cards on top (count + totals) · bold header · total bar', font: 'Segoe UI', hd: 'solid', body: 'zebra', total: 'bar', top: 'kpi',
+    pal: [['kpi-violet', 'Violet', '6D28D9'], ['kpi-teal', 'Teal', '0D9488'], ['kpi-royal', 'Royal', '2563EB'], ['kpi-burnt', 'Burnt', 'C2410C'], ['kpi-magenta', 'Magenta', 'A21CAF']] },
+  { id: 'grid', name: 'Excel Classic Grid', note: 'Arial · every cell boxed · light header like Excel tables', font: 'Arial', hd: 'grid', body: 'grid', total: 'double', top: 'plain',
+    pal: [['classic', 'Blue', '4472C4'], ['grid-green', 'Green', '70AD47'], ['grid-orange', 'Orange', 'ED7D31'], ['grid-grey', 'Grey', '7F7F7F'], ['grid-gold', 'Gold', 'BF8F00']] },
+  { id: 'min', name: 'Minimal', note: 'no fills · thick rule under header · hairlines · lots of white space', font: 'Segoe UI', hd: 'line', body: 'hair', total: 'double', top: 'plain', rowH: 18, nofill: 1,
+    pal: [['slate', 'Ink', '111827'], ['min-blue', 'Blue', '2563EB'], ['min-green', 'Green', '059669'], ['min-red', 'Red', 'DC2626'], ['min-plum', 'Plum', '7C3AED']] },
+  { id: 'rcpt', name: 'Receipt / Mono', note: 'Consolas · dashed rules · capitals · till-roll look', font: 'Consolas', hd: 'line', body: 'dash', total: 'double', top: 'plain', upper: 1, nofill: 1, dash: 1,
+    pal: [['rcpt-ink', 'Ink', '111827'], ['rcpt-blue', 'Blue', '1E3A8A'], ['rcpt-green', 'Green', '14532D'], ['rcpt-brown', 'Brown', '78350F'], ['rcpt-red', 'Red', '7F1D1D']] },
+  { id: 'ledger', name: 'Ledger Blocks', note: 'dark group heads (white text) · hairlines · total bar — best with Ledger by group', font: 'Calibri', hd: 'solid', body: 'hair', total: 'bar', top: 'plain', grpDark: 1,
+    pal: [['ledger-navy', 'Navy', '1E3A5F'], ['ledger-pine', 'Pine', '115E59'], ['ledger-plum', 'Plum', '6B21A8'], ['ledger-steel', 'Steel', '334155'], ['ledger-mocha', 'Mocha', '78350F']] },
+  { id: 'exec', name: 'Executive', note: 'Georgia serif titles · charcoal header · accent-colour total bar · capitals', font: 'Calibri', hfont: 'Georgia', hd: 'dark', body: 'hair', total: 'bar', top: 'plain', upper: 1,
+    pal: [['exec-gold', 'Gold', 'A16207'], ['exec-teal', 'Teal', '0F766E'], ['exec-crimson', 'Crimson', '9F1239'], ['exec-blue', 'Blue', '1D4ED8'], ['exec-green', 'Green', '15803D']] },
 ];
+const CU_THEMES = CU_DESIGNS.flatMap(d => d.pal.map(([id, nm, c]) => {
+  const ink = d.nofill ? c : '000000', hfill = d.hd === 'solid' ? c : d.hd === 'tint' ? cuMix(c, 0.85) : d.hd === 'grid' ? cuMix(c, 0.72) : d.hd === 'dark' ? '262626' : null;
+  return { ...d, pal: undefined, design: d.id, id, name: d.name + ' · ' + nm, c, hfill, hf: d.hd === 'solid' || d.hd === 'dark' ? 'FFFFFF' : d.hd === 'grid' ? '000000' : c, title: c,
+    band: cuMix(c, 0.94), tint: cuMix(c, 0.88), tot: d.nofill || d.total === 'box' ? null : d.total === 'bar' ? c : cuMix(c, 0.82), totF: d.total === 'bar' ? 'FFFFFF' : d.total === 'box' ? c : '000000',
+    grp: d.grpDark ? c : cuMix(c, 0.86), grpF: d.grpDark ? 'FFFFFF' : ink === '000000' ? '000000' : c, line: cuMix(c, 0.55), zebra: d.body === 'zebra' };
+}));
 const CU_LAYOUTS = [['flat', 'Register', 'one row per transaction'], ['group', 'Ledger by group', 'blocks per group with subtotals'], ['summary', 'Summary + Detail', 'summary sheet first, then every transaction']];
 const cuTheme = P => CU_THEMES.find(t => t.id === P.style) || CU_THEMES.find(t => t.id === (P.tpl ? 'classic' : 'navy'));
-// style ids: 1 header · 2-6 data (text money int pct date) · 7-11 the same on the band · 12 title · 13 note · 14 total number · 15 total label/blank · 16 bold · 17 group head · 18 total count
+// style ids: 1 header · 2-6 data (text money int pct date) · 7-11 the same on the band · 12 title · 13 note · 14 total number · 15 total label/blank · 16 bold
+// 17 group head · 18 total count · 19 banner title · 20 banner note · 21 KPI label · 22 KPI money · 23 KPI count · 24 centred title · 25 centred note
 const CU_XF = { text: 2, money: 3, int: 4, pct: 5, date: 6 };
 function cuStyles(T) {
-  const line = T.grid ? '<left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/>' : `<left/><right/><top/><bottom style="hair"><color rgb="FF${T.line}"/></bottom>`;
-  const fmts = [49, 165, 3, 10, 164], al = ['', ' applyAlignment="1"><alignment horizontal="right"/></xf', ' applyAlignment="1"><alignment horizontal="right"/></xf', ' applyAlignment="1"><alignment horizontal="right"/></xf', ' applyAlignment="1"><alignment horizontal="center"/></xf'];
-  const dx = (fill) => fmts.map((f, i) => `<xf numFmtId="${f}" fontId="0" fillId="${fill}" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyFill="1"${al[i] ? al[i] + '>' : '/>'}`.replace('</xf>', '</xf>')).join('');
+  const F = (rgb, x = '', nm = T.font) => `<font>${x}<sz val="${x.includes('sz') ? '' : 10}"/>`.replace('<sz val=""/>', '') + `<color rgb="FF${rgb}"/><name val="${nm}"/></font>`, HF = T.hfont || T.font;
+  const fonts = [F('000000'), F(T.hf, '<b/>', HF), F(T.title, '<b/><sz val="16"/>', HF), `<font><i/><sz val="9"/><color rgb="FF667084"/><name val="${T.font}"/></font>`, F('000000', '<b/>'), F('FFFFFF', '<b/><sz val="16"/>', HF), F(T.title, '<b/><sz val="8"/>'), F(T.title, '<b/><sz val="14"/>'), F(T.totF, '<b/>'), F(T.grpF, '<b/>')];
+  const fill = h => h ? `<fill><patternFill patternType="solid"><fgColor rgb="FF${h}"/></patternFill></fill>` : '<fill><patternFill patternType="none"/></fill>';
+  const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>', fill(T.hfill), fill(T.zebra ? T.band : null), fill(T.tot), fill(T.grp), fill(T.band), fill(T.tint), fill(T.c)];
+  const ln = (st, rgb) => st ? ` style="${st}"><color rgb="FF${rgb}"/></` : '/><';
+  const B = (l, r, t, b) => `<border><left${l}left><right${r}right><top${t}top><bottom${b}bottom><diagonal/></border>`.replace(/<(\w+)\/><\1>/g, '<$1/>');
+  const body = T.body === 'grid' ? B(ln('thin', 'A6A6A6'), ln('thin', 'A6A6A6'), ln('thin', 'A6A6A6'), ln('thin', 'A6A6A6')) : T.body === 'dash' ? B(ln(), ln(), ln(), ln('dashed', '9CA3AF')) : T.body === 'plain' ? B(ln(), ln(), ln(), ln()) : B(ln(), ln(), ln(), ln('hair', T.line));
+  const tot = T.total === 'box' ? B(ln('medium', T.c), ln('medium', T.c), ln('medium', T.c), ln('medium', T.c)) : T.total === 'bar' ? B(ln(), ln(), ln(), ln()) : B(ln(), ln(), ln(T.dash ? 'dashed' : 'thin', '000000'), ln('double', '000000'));
+  const head = T.hd === 'grid' ? B(ln('thin', '808080'), ln('thin', '808080'), ln('thin', '808080'), ln('thin', '808080')) : T.hd === 'line' ? B(ln(), ln(), ln(T.dash ? 'dashed' : 'thin', T.c), ln(T.dash ? 'mediumDashed' : 'medium', T.c)) : B(ln(), ln(), ln(), ln('medium', T.hd === 'dark' ? T.c : T.hd === 'tint' ? T.c : T.c));
+  const borders = [B(ln(), ln(), ln(), ln()), body, tot, head, B(ln('thin', T.line), ln('thin', T.line), ln('thin', T.line), ln('thin', T.line))];
+  const X = (num, font, fill, border, al = '') => `<xf numFmtId="${num}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"${al ? ` applyAlignment="1"><alignment ${al}/></xf>` : '/>'}`;
+  const fm = [49, 165, 3, 10, 164], am = ['vertical="center"', 'horizontal="right" vertical="center"', 'horizontal="right" vertical="center"', 'horizontal="right" vertical="center"', 'horizontal="center" vertical="center"'];
+  const xf = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>', X(0, 1, 2, 3, 'horizontal="center" vertical="center" wrapText="1"'),
+    ...fm.map((f, i) => X(f, 0, 0, 1, am[i])), ...fm.map((f, i) => X(f, 0, 3, 1, am[i])),
+    X(0, 2, 0, 0), X(0, 3, 0, 0), X(165, 8, 4, 2, 'horizontal="right"'), X(0, 8, 4, 2), X(0, 4, 0, 0), X(0, 9, 5, 0, 'vertical="center"'), X(3, 8, 4, 2, 'horizontal="right"'),
+    X(0, 5, 8, 0, 'vertical="center" indent="1"'), X(0, 3, 7, 0, 'vertical="center" indent="1"'), X(0, 6, 6, 4, 'horizontal="center" vertical="center"'), X(165, 7, 6, 4, 'horizontal="center" vertical="center"'), X(3, 7, 6, 4, 'horizontal="center" vertical="center"'),
+    X(0, 2, 0, 0, 'horizontal="center" vertical="center"'), X(0, 3, 0, 0, 'horizontal="center"'), X(0, 1, 2, 3, 'horizontal="right" vertical="center" wrapText="1"')];
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
     + '<numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="#,##0.00;(#,##0.00);&quot;-&quot;"/></numFmts>'
-    + `<fonts count="5"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><color rgb="FF${T.hf}"/><name val="Calibri"/></font><font><b/><sz val="15"/><color rgb="FF${T.title}"/><name val="Calibri"/></font><font><i/><sz val="9"/><color rgb="FF667084"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts>`
-    + `<fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.head}"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.band}"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.tot}"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF${T.grp}"/></patternFill></fill></fills>`
-    + `<borders count="4"><border><left/><right/><top/><bottom/><diagonal/></border><border>${line}<diagonal/></border><border><left/><right/><top style="thin"/><bottom style="double"/><diagonal/></border><border><left/><right/><top/><bottom style="medium"><color rgb="FF${T.minimal ? '111827' : T.light || T.head}"/></bottom><diagonal/></border></borders>`
-    + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="19">'
-    + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-    + `<xf numFmtId="0" fontId="1" fillId="2" borderId="${T.grid ? 1 : 3}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
-    + dx(0) + dx(3)
-    + '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
-    + '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
-    + '<xf numFmtId="165" fontId="4" fillId="4" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>'
-    + '<xf numFmtId="0" fontId="4" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
-    + '<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
-    + '<xf numFmtId="0" fontId="4" fillId="5" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
-    + '<xf numFmtId="3" fontId="4" fillId="4" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>'
-    + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+    + `<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders>`
+    + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xf.length}">${xf.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
 }
 // one cell as XML: numbers raw, dates as serial, text inline, formulas with their cached result
 function cuCell(ref, v, s, f) {
@@ -4561,16 +4583,21 @@ async function cuZip(files) {   // files: [[name, Uint8Array[] chunks]]
 }
 // group key of a row for the ledger / summary (dates group by day, text by value; blank → "(blank)")
 const cuKey = v => v instanceof Date ? dmyStr(fromJsDate(v)) : clean(v) || '(blank)';
-// the sheets of one report: [name, xml chunks, filter range or null]
+// one sheet: title block (plain / colour banner / centred letterhead / KPI cards) in rows 1-3, header in row 4, then the body
 function cuSheetXml(T, P, title, sub, head, body, widths, extra) {
-  const enc = new TextEncoder(), chunks = [], h0 = 4, L = k => colL(k + 1), n = head.length;
-  let buf = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="${h0}" topLeftCell="A${h0 + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>`
-    + `<row r="1" ht="22" customHeight="1">${cuCell('A1', title, 12)}</row><row r="2">${cuCell('A2', sub, 13)}</row>`
-    + `<row r="${h0}" ht="30" customHeight="1">${head.map((t, k) => cuCell(L(k) + h0, t, 1)).join('')}</row>`;
+  const enc = new TextEncoder(), chunks = [], h0 = 4, L = k => colL(k + 1), n = head.length, end = L(Math.max(n, 2) - 1), merges = [], rh = T.rowH ? ` ht="${T.rowH}" customHeight="1"` : '';
+  const span = (r, v, s, h) => { merges.push('A' + r + ':' + end + r); return `<row r="${r}"${h ? ` ht="${h}" customHeight="1"` : ''}>${Array.from({ length: Math.max(n, 2) }, (_, k) => cuCell(L(k) + r, k ? null : v, s)).join('')}</row>`; };
+  let top;
+  if (T.top === 'banner') top = span(1, title, 19, 32) + span(2, sub, 20, 18);
+  else if (T.top === 'letter') top = span(1, title, 24, 26) + span(2, sub, 25) + span(3, 'Generated ' + dmyStr(fromJsDate(new Date())), 25);
+  else if (T.top === 'kpi' && extra && extra.kpi) { const K = extra.kpi.slice(0, n); top = `<row r="1" ht="26" customHeight="1">${cuCell('A1', title, 12)}</row><row r="2" ht="16" customHeight="1">${K.map(([l], k) => cuCell(L(k) + 2, l, 21)).join('')}</row><row r="3" ht="28" customHeight="1">${K.map(([, v, i], k) => cuCell(L(k) + 3, v, i ? 23 : 22)).join('')}</row>`; }
+  else top = `<row r="1" ht="24" customHeight="1">${cuCell('A1', title, 12)}</row><row r="2">${cuCell('A2', sub, 13)}</row>`;
+  let buf = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="${h0}" topLeftCell="A${h0 + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="${T.rowH || 15}"/><cols>${widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>`
+    + top + `<row r="${h0}" ht="30" customHeight="1">${head.map((t, k) => cuCell(L(k) + h0, T.upper ? String(t).toUpperCase() : t, extra && extra.right && extra.right[k] ? 26 : 1)).join('')}</row>`;
   let r = h0 + 1;
-  const put = cells => { buf += `<row r="${r}">${cells.map(([v, s, f], k) => cuCell(L(k) + r, v, s, f && f.replace(/#/g, r))).join('')}</row>`; r++; if (buf.length > 4e6) { chunks.push(enc.encode(buf)); buf = ''; } };
+  const put = cells => { buf += `<row r="${r}"${rh}>${cells.map(([v, s, f], k) => cuCell(L(k) + r, v, s, f && f.replace(/#/g, r))).join('')}</row>`; r++; if (buf.length > 4e6) { chunks.push(enc.encode(buf)); buf = ''; } };
   const last = body(put, () => r);
-  buf += `</sheetData>${extra && extra.filter ? `<autoFilter ref="A${h0}:${L(n - 1)}${extra.filter}"/>` : ''}<pageMargins left="0.4" right="0.4" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="${n > 7 ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="0"/><headerFooter><oddFooter>&amp;L${cuX(title).slice(0, 60)}&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter></worksheet>`;
+  buf += `</sheetData>${extra && extra.filter ? `<autoFilter ref="A${h0}:${L(n - 1)}${extra.filter}"/>` : ''}${merges.length ? `<mergeCells count="${merges.length}">${merges.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : ''}<pageMargins left="0.4" right="0.4" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="${n > 7 ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="0"/><headerFooter><oddFooter>&amp;L${cuX(title).slice(0, 60)}&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter></worksheet>`;
   chunks.push(enc.encode(buf)); return { chunks, last };
 }
 async function cuGen(P, D) {
@@ -4582,12 +4609,14 @@ async function cuGen(P, D) {
   const colOf = {}; P.cols.forEach((c, k) => colOf[c.label] = L(k));
   const fRow = k => fx[k] && fx[k].replace(/\[([^\]]+)\]/g, (m, f) => colOf[f] + '#');
   const tot = P.cols.map((c, k) => c.total ? k : -1).filter(k => k >= 0), lk = tot.length ? Math.max(0, tot[0] - 1) : 0;
-  const widths = P.cols.map(c => c.w || Math.max(c.fmt === 'money' ? 15 : c.fmt === 'date' ? 12 : 10, Math.min(40, c.label.length + 4)));
-  const head = P.cols.map(c => c.label), title = (P.title || P.name).replace('{NAME}', P.name), src = 'Source: ' + D.file + ' · ' + R.length.toLocaleString('en-MY') + ' transactions';
+  const widths = P.cols.map(c => c.w || Math.max(c.fmt === 'money' ? 16 : c.fmt === 'date' ? 12 : 10, Math.min(40, c.label.length + (T.upper ? 6 : 4))) + (T.font === 'Consolas' ? 2 : 0));
+  if (T.top === 'kpi') for (let k = 0; k < Math.min(n, tot.length + 1); k++) widths[k] = Math.max(widths[k], 19);   // KPI cards sit on the first columns
+  const head = P.cols.map(c => c.label), right = P.cols.map(c => c.fmt === 'money' || c.fmt === 'int' || c.fmt === 'pct'), title = (P.title || P.name).replace('{NAME}', P.name), src = 'Source: ' + D.file + ' · ' + R.length.toLocaleString('en-MY') + ' transactions';
   const grouped = !!P.groupBy && P.cols.some(c => c.label === P.groupBy);
   const layout = grouped ? (P.layout || 'summary') : 'flat';
   const sum = (rows, k) => ROUND(rows.reduce((a, o) => a + (+o[P.cols[k].label] || 0), 0), 2);
-  const dataCells = (o, band) => P.cols.map((c, k) => [o[c.label], (CU_XF[c.fmt] || 2) + (band ? 5 : 0), fRow(k)]);
+  const bd = i => T.zebra && i % 2 ? 5 : 0, kpi = rows => [['TRANSACTIONS', rows.length, 1], ...tot.map(k => ['TOTAL ' + P.cols[k].label.toUpperCase(), sum(rows, k), 0])];
+  const dataCells = (o, i) => P.cols.map((c, k) => [o[c.label], (CU_XF[c.fmt] || 2) + bd(i), fRow(k)]);
   const totCells = (label, rows, rng, fn) => P.cols.map((c, k) => tot.includes(k) ? [sum(rows, k), 14, `${fn === 'SUM' ? 'SUM(' : 'SUBTOTAL(9,'}${L(k)}${rng[0]}:${L(k)}${rng[1]})`] : k === lk ? [label, 15] : [null, 15]);
   const sheets = [], base = cuSafe(P.code || P.name).replace(/[\[\]*?:/\\'#]/g, '').slice(0, 25) || 'Report';
   // SUMMARY: one line per group — count + each TOTAL column (formulas over the detail sheet when it is one sheet)
@@ -4596,30 +4625,30 @@ async function cuGen(P, D) {
   if (layout === 'summary' || layout === 'group') {
     const sh = [P.groupBy, 'Transactions', ...tot.map(k => P.cols[k].label)];
     const x = cuSheetXml(T, P, title + ' — Summary', `By ${P.groupBy} · ${groups.length} group${groups.length === 1 ? '' : 's'} · ${D.file}`, sh, (put, at) => {
-      const s0 = at(); groups.forEach(([k, rows], i) => put([[k, 2 + (i % 2 ? 5 : 0)], [rows.length, 4 + (i % 2 ? 5 : 0)], ...tot.map(t => [sum(rows, t), 3 + (i % 2 ? 5 : 0)])]));
+      const s0 = at(); groups.forEach(([k, rows], i) => put([[k, 2 + bd(i)], [rows.length, 4 + bd(i)], ...tot.map(t => [sum(rows, t), 3 + bd(i)])]));
       const e = at() - 1; put([['TOTAL', 15], [R.length, 18, `SUM(B${s0}:B${e})`], ...tot.map((t, j) => [sum(R, t), 14, `SUM(${L(j + 2)}${s0}:${L(j + 2)}${e})`])]); return e;
-    }, [Math.max(18, Math.min(40, (P.groupBy || '').length + 6)), 13, ...tot.map(() => 16)]);
+    }, [Math.max(19, Math.min(40, (P.groupBy || '').length + 6)), 19, ...tot.map(() => 19)], { kpi: [['GROUPS', groups.length, 1], ...kpi(R)], right: [0, 1, ...tot.map(() => 1)] });
     sheets.push(['Summary', x.chunks, null]);
   }
   if (layout === 'group' && R.length <= CU_MAXR) {
     // ledger: a shaded heading per group, its transactions, a SUBTOTAL line; the grand total uses SUBTOTAL too so subtotals are not counted twice
     const x = cuSheetXml(T, P, title, src, head, (put, at) => {
       const s0 = at();
-      groups.forEach(([k, rows]) => { put(P.cols.map((c, j) => j === 0 ? [`${P.groupBy}: ${k}  (${rows.length})`, 17] : [null, 17])); const a = at(); rows.forEach((o, i) => put(dataCells(o, i % 2))); put(totCells('Subtotal', rows, [a, at() - 1], 'SUBTOTAL')); });
+      groups.forEach(([k, rows]) => { put(P.cols.map((c, j) => j === 0 ? [`${P.groupBy}: ${k}  (${rows.length})`, 17] : [null, 17])); const a = at(); rows.forEach((o, i) => put(dataCells(o, i))); put(totCells('Subtotal', rows, [a, at() - 1], 'SUBTOTAL')); });
       const e = at() - 1; put([]); put(totCells('GRAND TOTAL', R, [s0, e], 'SUBTOTAL')); return e;
-    }, widths);
+    }, widths, { kpi: kpi(R), right });
     sheets.push([base, x.chunks, null]);
   } else {
     const nS = Math.max(1, Math.ceil(R.length / CU_MAXR)), names = Array.from({ length: nS }, (_, i) => nS === 1 ? base : `${base} ${i + 1}`), totRow = [];
     for (let si = 0; si < nS; si++) {
       const part = R.slice(si * CU_MAXR, (si + 1) * CU_MAXR);
       const x = cuSheetXml(T, P, title + (nS > 1 ? ` (${si + 1}/${nS})` : ''), src, head, (put, at) => {
-        const s0 = at(); for (let i = 0; i < part.length; i++) put(dataCells(part[i], i % 2));
+        const s0 = at(); for (let i = 0; i < part.length; i++) put(dataCells(part[i], i));
         const e = at() - 1; if (tot.length) { totRow.push(at()); put(totCells('TOTAL', part, [s0, e], 'SUM')); }
         if (tot.length && nS > 1 && si === nS - 1) { put([]); put(P.cols.map((c, k) => tot.includes(k) ? [sum(R, k), 14, names.map((nm, j) => `'${nm}'!${L(k)}${totRow[j]}`).join('+')] : k === lk ? ['GRAND TOTAL', 15] : [null, 15])); }
         if (P.footer !== false && si === nS - 1) { put([]); put([]); const mid = Math.max(1, Math.floor(n / 2)), end = Math.max(mid + 1, n - 1), row = []; [['PREPARED BY :', 0], ['CHECKED BY :', mid], ['APPROVED BY :', end]].forEach(([t, k]) => { row[k] = [t, 16]; }); put(Array.from(row, v => v || [null, 0])); }
         return e;
-      }, widths, { filter: h0 + part.length });
+      }, widths, { filter: h0 + part.length, kpi: kpi(part), right });
       sheets.push([names[si], x.chunks, `$A$${h0}:$${L(n - 1)}$${h0 + part.length}`]);
     }
   }
@@ -4660,19 +4689,28 @@ function cuHouse() {
   return out;
 }
 function cuSwatch(T, on) {
-  const row = (bg, cells, st = '') => `<div style="display:flex;gap:2px;padding:2px 4px;background:#${bg};${st}">${cells}</div>`, bar = (w, c) => `<span style="height:5px;width:${w}%;border-radius:2px;background:${c}"></span>`;
-  const txt = T.minimal ? '#111827' : '#' + T.hf, dim = '#94a3b8', edge = T.minimal ? '111827' : T.light || T.head;
-  return `<div style="width:118px;border:${on ? '2px solid #' + edge : '1px solid #e5e7eb'};border-radius:10px;overflow:hidden;background:#fff;box-shadow:${on ? '0 4px 14px rgba(0,0,0,.15)' : 'none'}">
-    <div style="padding:5px 6px 3px;font:700 9px sans-serif;color:#${T.title}">${esc(T.name)}</div>
-    ${row(T.head, bar(30, txt) + bar(25, txt) + bar(35, txt), T.minimal || T.light ? 'border-bottom:2px solid #' + edge : '')}
-    ${[0, 1, 2, 3].map(i => row(i % 2 ? T.band : 'FFFFFF', bar(30, dim) + bar(25, dim) + `<span style="flex:1"></span>` + bar(20, '#64748b'), T.grid ? 'border-bottom:1px solid #cbd5e1' : `border-bottom:1px dotted #${T.line}`)).join('')}
-    ${row(T.tot, bar(25, '#334155') + `<span style="flex:1"></span>` + bar(25, '#0f172a'), 'border-top:1px solid #334155;border-bottom:3px double #334155')}
-  </div>`;
+  const ff = { Cambria: 'Cambria,Georgia,serif', Georgia: 'Georgia,serif', Consolas: 'Consolas,monospace', Arial: 'Arial,sans-serif', 'Segoe UI': '"Segoe UI",sans-serif' }[T.font] || 'Calibri,sans-serif';
+  const bar = (w, c, h = 4) => `<span style="height:${h}px;width:${w}%;border-radius:1px;background:${c}"></span>`, gap = '<span style="flex:1"></span>';
+  const row = (bg, cells, st = '') => `<div style="display:flex;gap:3px;align-items:center;padding:3px 5px;${bg ? 'background:#' + bg + ';' : ''}${st}">${cells}</div>`;
+  const rule = T.body === 'grid' ? 'border:1px solid #a6a6a6;margin-top:-1px' : T.body === 'dash' ? 'border-bottom:1px dashed #9ca3af' : T.body === 'plain' ? '' : `border-bottom:1px dotted #${T.line}`;
+  let top;
+  if (T.top === 'banner') top = row(T.c, bar(55, '#fff', 5)) + row(T.tint, bar(35, '#64748b', 3));
+  else if (T.top === 'letter') top = `<div style="text-align:center;padding:4px 0 2px"><div style="display:inline-block;width:60%;height:5px;background:#${T.c};border-radius:1px"></div><div style="width:40%;height:3px;background:#94a3b8;margin:3px auto 0"></div></div>`;
+  else if (T.top === 'kpi') top = row('', bar(45, '#' + T.c, 5)) + `<div style="display:flex;gap:3px;padding:0 5px 3px">${[0, 1, 2].map(() => `<div style="flex:1;border:1px solid #${T.line};background:#${T.band};padding:2px;text-align:center"><div style="height:2px;width:60%;margin:0 auto 2px;background:#${T.c}"></div><div style="height:5px;width:80%;margin:auto;background:#${T.c}"></div></div>`).join('')}</div>`;
+  else top = row('', bar(50, '#' + T.c, 5)) + row('', bar(30, '#94a3b8', 3));
+  const hst = T.hd === 'line' ? `border-top:1px ${T.dash ? 'dashed' : 'solid'} #${T.c};border-bottom:2px ${T.dash ? 'dashed' : 'solid'} #${T.c}` : T.hd === 'grid' ? 'border:1px solid #808080' : `border-bottom:2px solid #${T.c}`;
+  const head = row(T.hfill, bar(28, '#' + T.hf) + bar(22, '#' + T.hf) + gap + bar(24, '#' + T.hf), hst);
+  const grp = T.grpDark ? row(T.grp, bar(40, '#fff')) : '';
+  const body = [0, 1, 2, 3].map(i => row(T.zebra && i % 2 ? T.band : '', bar(28, '#9ca3af', 3) + bar(20, '#cbd5e1', 3) + gap + bar(20, '#64748b', 3), rule)).join('');
+  const tst = T.total === 'box' ? `border:2px solid #${T.c};margin-top:3px` : T.total === 'bar' ? 'margin-top:3px' : `border-top:1px ${T.dash ? 'dashed' : 'solid'} #111;border-bottom:3px double #111;margin-top:3px`;
+  const total = row(T.tot, bar(25, '#' + T.totF) + gap + bar(26, '#' + T.totF), tst);
+  return `<div style="width:132px;border:${on ? '2px solid #' + T.c : '1px solid #e5e7eb'};border-radius:10px;overflow:hidden;background:#fff;box-shadow:${on ? '0 4px 14px rgba(0,0,0,.18)' : 'none'}">
+    <div style="padding:4px 6px 2px;font:700 9px ${ff};color:#${T.c};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(T.name.split(' · ')[1] || T.name)}</div>${top}${head}${grp}${body}${total}<div style="height:4px"></div></div>`;
 }
 function cuPicker(P, R) {
   const cur = P.style || (P.tpl ? 'tpl' : 'navy'), house = cuHouse(), grpCols = P.cols.filter(c => c.fmt === 'text' || c.fmt === 'date' || c.src === '@file');
-  let h = `<div class="card" style="margin:10px 0;padding:12px"><h3 style="margin:0 0 8px">Template <span class="pill">${CU_THEMES.length} looks + ${house.length} house formats</span> <span class="hint">pick the look of the Excel you download</span></h3>
-  <div style="display:flex;flex-wrap:wrap;gap:8px;max-height:330px;overflow:auto;padding:2px">${CU_THEMES.map(T => `<button class="lnk" style="padding:0;border:0;background:none;cursor:pointer" data-act="custy" data-v="${T.id}" title="${esc(T.name)}">${cuSwatch(T, cur === T.id)}</button>`).join('')}
+  let h = `<div class="card" style="margin:10px 0;padding:12px"><h3 style="margin:0 0 8px">Template <span class="pill">${CU_DESIGNS.length} designs × 5 colours = ${CU_THEMES.length} looks + ${house.length} house formats</span> <span class="hint">pick the look of the Excel you download</span></h3>
+  <div style="max-height:420px;overflow:auto;padding:2px">${CU_DESIGNS.map(d => `<div style="margin:4px 0 10px"><b style="font-size:12px">${esc(d.name)}</b> <span class="hint">${esc(d.note)}</span><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px">${CU_THEMES.filter(T => T.design === d.id).map(T => `<button class="lnk" style="padding:0;border:0;background:none;cursor:pointer" data-act="custy" data-v="${T.id}" title="${esc(T.name)}">${cuSwatch(T, cur === T.id)}</button>`).join('')}</div></div>`).join('')}
   ${P.tpl ? `<button class="lnk" data-act="custy" data-v="tpl" style="width:150px;border:${cur === 'tpl' ? '2px solid #111' : '1px dashed #94a3b8'};border-radius:10px;padding:8px;text-align:left;background:#fff;cursor:pointer"><b style="font-size:11px">Your template</b><br><small>${esc(P.tpl.name)}</small><br><small class="hint">your own layout is filled${R.length > 50000 ? ' — over 50k rows uses Corporate Navy' : ''}</small></button>` : ''}</div>
   <div class="row" style="align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap">
     <label class="fld">House format (from Template Library)<select class="in" data-act="cuhouse" style="min-width:320px"><option value="">— choose to use one of your report formats —</option>${house.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
@@ -8267,7 +8305,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.10';
+const SE_VER = 'v1.11';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
