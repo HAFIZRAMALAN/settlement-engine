@@ -575,6 +575,7 @@ async function ingest(file) {
       if (names.includes('Summary') && names.includes('Detail')) { return await ingestProlintas(file, wb, chip); }
       if (/^(OperatorSettlement(Details|Inbound|Summary)\w*|ALMIntegrationReport)$/.test(names[0])) { return await ingestKlia(file, wb, chip); }
       if (names.includes('ticket') && names.includes('booking')) { return ingestTbsOnline(file, wb, chip); }
+      if (names.includes('Operator Master')) { return await ingestMasterDb(file, wb, chip); }
       if (names.some(n => /^Bank in template/i.test(n))) { return await ingestBusOps(file, wb, chip); }
       if (names.some(n => /^EMAIL DIR /i.test(n))) { return await ingestEmailDb(file, wb, chip); }
       if (wb.worksheets[0] && /^EMAIL$/i.test(clean(wb.worksheets[0].getCell('A1').value)) && /^EMAIL_CC$/i.test(clean(wb.worksheets[0].getCell('B1').value))) { return await ingestEmailDb(file, wb, chip); }
@@ -2764,6 +2765,42 @@ async function ingestBusOps(file, wb, chip) {
   await eSaveDir(); await DB.set('emailDirLog', rep);
   chip.ok = true; chip.kind = 'Direktori email · Bus Operators Summary'; chip.note = `${rep.add.length} new · ${rep.chg.length} changed · ${rep.same} match`; S.eDirT = ts.includes(S.eTerm) ? S.eTerm : 'KT';
   return chip;
+}
+// Bus_Operators_Master_Database.xlsx → sheet "Operator Master" (one row per legal entity: aliases, terminals, primary / secondary
+// emails, address). Emails are ADDED to what the directory already has (never removed); the legal name and address are taken.
+// An alias that two entities share at one terminal goes to the entity whose name the directory already has, else the only ACTIVE one.
+const eAn = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const eMails = s => (String(s || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).filter(m => !/@(nssit|gohub)\.com(\.my)?$/i.test(m));
+const eJoin = (...L) => L.flat().filter((m, i, a) => m && a.findIndex(x => x.toLowerCase() === m.toLowerCase()) === i);
+function eReadMaster(wb) {
+  const ws = wb.getWorksheet('Operator Master'); let hr = 0; const H = {};
+  ws.eachRow((row, r) => { if (!hr && /^Operator ID$/i.test(eCell(row.getCell(1)))) { hr = r; row.eachCell((c, k) => H[eCell(c)] = k); } });
+  if (!hr || !H['Aliases / Nicknames']) return { list: [], odd: [] };
+  const TM = { 'KUALA TERENGGANU': 'KT', 'MELAKA SENTRAL': 'MS', 'KLANG SENTRAL': 'KS' }, C = {};
+  ws.eachRow((row, r) => {
+    if (r <= hr) return; const g = k => H[k] ? eCell(row.getCell(H[k])) : '';
+    const e = { id: g('Operator ID'), name: g('Legal Name'), st: g('Status').toUpperCase(), to: eMails(g('Primary Email(s)')), cc: eMails(g('Secondary Email(s)')), addr: /^(none|not on file)?$/i.test(g('Address')) ? '' : g('Address') };
+    g('Terminal(s)').toUpperCase().split(/\s*;\s*/).map(x => TM[x]).filter(Boolean).forEach(t =>
+      g('Aliases / Nicknames').split(/[;,|\n]+/).map(a => a.trim()).filter(a => a && !/^none$/i.test(a)).forEach(a => { const c = C[t + '|' + eAn(a)] = C[t + '|' + eAn(a)] || { t, a, E: [] }; if (!c.E.includes(e)) c.E.push(e); }));
+  });
+  const list = [], odd = [];
+  Object.values(C).forEach(({ t, a, E }) => {
+    const D = S.E.dir[t] || {}, k0 = Object.keys(D).find(k => eAn(k) === eAn(a)), o = k0 ? D[k0] : null;
+    let e = E.length === 1 ? E[0] : (o && E.find(x => eAn(x.name) === eAn(o.name))) || (E.filter(x => x.st === 'ACTIVE').length === 1 ? E.find(x => x.st === 'ACTIVE') : null);
+    if (!e) { odd.push(`${t} ${a}: ${E.map(x => x.name).join(' / ')}`); return; }
+    const to = eJoin(o ? String(o.to || '').split(/[;,]\s*/) : [], e.to), cc = eJoin(o ? String(o.cc || '').split(/[;,]\s*/) : [], e.cc).filter(m => !to.some(x => x.toLowerCase() === m.toLowerCase()));
+    list.push({ t, co: o ? o.co : a, name: e.name, to: to.join('; '), cc: cc.join('; '), addr: e.addr, id: e.id });
+  });
+  return { list, odd };
+}
+async function ingestMasterDb(file, wb, chip) {
+  const { list, odd } = eReadMaster(wb); chip.module = 'E'; chip.kind = 'Direktori email · Master Database';
+  if (!list.length) { chip.note = 'Sheet "Operator Master" has no rows with an alias and a terminal'; return chip; }
+  const rep = eApply(list, 'MASTER', file.name); rep.odd = odd;
+  list.forEach(x => { const o = S.E.dir[x.t][norm(x.co)]; if (o) { if (x.addr) o.addr = x.addr; o.oid = x.id; } });
+  await eSaveDir(); await DB.set('emailDirLog', rep);
+  chip.ok = true; chip.note = `${rep.add.length} new · ${rep.chg.length} with more emails · ${rep.same} match${odd.length ? ` · ${odd.length} alias(es) left alone (two entities): ${odd.slice(0, 4).join('; ')}` : ''}`;
+  S.eDirT = 'KT'; return chip;
 }
 // EMAIL_MERGE_*.xlsx (sheet EMAIL) or the directory export (sheets "EMAIL DIR xx")
 async function ingestEmailDb(file, wb, chip) {
@@ -5217,7 +5254,8 @@ function mlManEmail(id, t, base, k, g) {
   if (lines.length > 1) lines.push(`Total: RM ${fmtC(tot)}`);
   const co = (g.to.length && g.title) || (Object.values(ops)[0] || {}).inv?.co || g.raw, V = { TERM: ML_MAN_TERM[t.term] || t.term, MON: mon || '{MON}', INV: lines.join('\n'), CO: co };
   const att = g.att.slice().sort((a, b) => (a.man && a.man.kind === 'inv' ? 0 : 1) - (b.man && b.man.kind === 'inv' ? 0 : 1) || (a.op < b.op ? -1 : 1));
-  return { ...base, key: id + ':' + k, title: `${co} — ${g.codes.join(' · ')}`, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject: mlFill(t.subject, V), text: mlFill(t.body, V), att, unknownOp: !g.to.length ? g.raw : null, per: t.per, manErr: err, amtC: tot };
+  const cc = [...base.cc, ...mlRcpt(g.dcc || '')].filter((r, i, a) => !r.email || a.findIndex(y => (y.email || '').toLowerCase() === r.email.toLowerCase()) === i);
+  return { ...base, cc, key: id + ':' + k, title: `${co} — ${g.codes.join(' · ')}`, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject: mlFill(t.subject, V), text: mlFill(t.body, V), att, unknownOp: !g.to.length ? g.raw : null, per: t.per, manErr: err, amtC: tot };
 }
 // operator name from a CASHLESS / SBST file → directory code
 function mlCashCode(op) {
@@ -5256,10 +5294,10 @@ function mlEmails0(id) {
     if (!att.length) return [];
     const G = new Map();
     att.forEach(a => {
-      let key, to, title, code = '';
-      if (t.per === 'kt') { const x = mlKtDir(a.op || '', t.term || 'KT'); code = a.op || '?'; key = x && x.to ? 'e:' + x.to.toLowerCase() : 'c:' + code; to = x && x.to ? [{ name: x.name || '', email: x.to }] : []; title = x ? (x.name || code) : code; }
+      let key, to, title, code = '', dcc = '';
+      if (t.per === 'kt') { const x = mlKtDir(a.op || '', t.term || 'KT'); code = a.op || '?'; key = x && x.to ? 'e:' + x.to.toLowerCase() : 'c:' + code; to = x && x.to ? mlRcpt(x.to) : []; title = x ? (x.name || code) : code; dcc = x && x.cc || ''; }
       else { code = mlCashCode(a.op); const x = code && mlDir('CASH')[code]; key = code ? 'c:' + code : 'o:' + mlKeyN(a.op); to = x ? mlRcpt(x.to) : []; title = x ? `${x.name} (${code})` : a.op; }
-      if (!G.has(key)) G.set(key, { codes: [], to, title, att: [], raw: a.op, code }); const g = G.get(key); if (code && !g.codes.includes(code)) g.codes.push(code); g.att.push(a);
+      if (!G.has(key)) G.set(key, { codes: [], to, title, att: [], raw: a.op, code, dcc }); const g = G.get(key); if (code && !g.codes.includes(code)) g.codes.push(code); g.att.push(a);
     });
     if (t.man) return [...G.entries()].map(([k, g]) => mlManEmail(id, t, base, k, g));
     return [...G.entries()].map(([k, g]) => ({ ...base, key: id + ':' + k, title: t.per === 'kt' ? `${g.title} — ${g.codes.join(' · ')}` : g.title, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject, text, att: g.att, unknownOp: !g.to.length ? g.raw : null, per: t.per }));
@@ -8020,7 +8058,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.6';
+const SE_VER = 'v1.7';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
