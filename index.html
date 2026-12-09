@@ -5702,13 +5702,19 @@ function mlFerText(text, att) {
   else if (bf > 0 && net > 0) { add = `${rm(net)} of the undersales balance of ${rm(bf)} brought forward has been recovered in this settlement. The remaining ${rm(bf - net)} will be deducted from your next settlement and remains payable to NSS IT Solution Sdn Bhd.`; text = text.replace('Payment will be made to your registered bank account.' + P2, ''); }
   return add ? text.slice(0, cut) + P2 + add + text.slice(cut) : text;
 }
-// Tenang email: maintenance deduction line as sent 02/12–04/12/2026; Komuter Utara line when its reports are attached
+// Tenang email: one sentence that names exactly what is attached — the Revenue Sharing Reports (ETS / Komuter / Komuter Utara)
+// and the KTMB Total Payable Amount (adjusted for the maintenance deduction, as sent 02/12–04/12/2026)
+function mlKtmReports(att) {
+  const N = att.map(a => a.name.toUpperCase()), rs = N.filter(n => /REVENUESHARING/.test(n)), has = re => rs.some(n => re.test(n));
+  const reps = [has(/\b(ETS|INTERCITY)\b/) && 'ETS', has(/KOMUTER(?!\s+UTARA)/) && 'Komuter', has(/KOMUTER\s+UTARA/) && 'Komuter Utara'].filter(Boolean);
+  const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+  const pay = N.some(n => /TOTAL PAYABLE/.test(n)), mnt = N.some(n => /MAINTENANCE DEDUCTION/.test(n));
+  return { reps, line: d => `Please find attached the Revenue Sharing Report${reps.length > 1 ? 's' : ''} for ${list(reps.length ? reps : ['ETS', 'Komuter'])} for ${d}`
+    + (pay ? ', together with the KTMB Total Payable Amount, which has been adjusted for the maintenance deduction.' : mnt ? ', together with the KTMB maintenance deduction document.' : '.') };
+}
 function mlKtmText(text, att) {
-  const N = att.map(a => a.name.toUpperCase()), add = [];
-  if (N.some(n => /MAINTENANCE DEDUCTION|^KTMB TOTAL PAYABLE/.test(n))) add.push('An adjustment has been made for the KTMB maintenance deduction, as per the attached document.');
-  if (N.some(n => /KOMUTER\s+UTARA/.test(n))) add.push('The Revenue Sharing Report and total payable summary for Komuter Utara are also attached.');
-  const cut = text.indexOf('\n\n', text.indexOf('for your reference')); if (!add.length || cut < 0) return text;
-  return text.slice(0, cut) + '\n\n' + add.join('\n\n') + text.slice(cut);
+  const K = mlKtmReports(att);
+  return text.replace(/Please find attached the Revenue Sharing Report for ETS & Komuter dated (\S+) for your reference\./, (m, d) => K.line(d));
 }
 function mlProblems(e) {
   const p = [];
@@ -8416,7 +8422,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.13';
+const SE_VER = 'v1.14';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
