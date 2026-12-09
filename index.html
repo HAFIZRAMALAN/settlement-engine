@@ -5053,7 +5053,12 @@ const ML_TPL0 = {
 // Operator Payment MS: same email as KT, operator email from the MS email directory (Email · Melaka Sentral);
 // Cc as in your sent MS emails (23/11/2026 "Operator Payment Report Submission – 20 - 22 NOV' 2026")
 ML_TPL0.OPPAY_MS = { ...ML_TPL0.OPPAY, name: 'Operator Payment Report · MS', term: 'MS', cc: 'Aliff Haiqal Bin Badrul Hisyam; Muhammad Nurhafiz Mohd Ramalan; Wan Mohd Firdaous Bin Wan Ngah; FINANCE - NSS IT SOLUTION SDN BHD <finance.nssit@gohub.com.my>', files: 'OperatorPayment MS <code> ….pdf — one email per operator email (KEMB55 + MUSAFIR together)' };
-const ML_PAGES = { OPPAY: ['OPPAY'], OPPAYMS: ['OPPAY_MS'], PRO: ['PRO_LKSA', 'PRO_SILK'], KLIA: ['KLIA'], KTMB: ['KTMB'], FERRY: ['MERSING', 'TG'], CASH: ['CASHLESS', 'SBST'] };
+// Manual Pick Up Charges (GoStatement): MANUAL INVOICE <MON>- <OP>.pdf + MANUAL TRIP LIST <MON> - <OP>.pdf → one email per operator email.
+// The PDFs are read: invoice no., amount and trips go into the wording, and a wrong invoice or trip list stops the email (mlManEmail).
+const ML_MAN_BODY = 'Dear Sir/Madam,\n\nPlease find attached the invoice and trip list for Manual Pick Up Charges at {TERM} for {MON}.\n\n{INV}\n\nThis amount will be deducted from your Daily Settlement. Any amount not recovered remains payable to NSS IT Solution Sdn Bhd.\n\nKindly notify us of any discrepancy within three (3) working days, after which the invoice will be considered final.\n\nThank you.';
+ML_TPL0.MAN_KT = { name: 'Manual Pick Up Charges · KT', when: 'range', back: 0, per: 'kt', term: 'KT', man: true, to: '', cc: 'Aliff Haiqal Bin Badrul Hisyam; Muhammad Nurhafiz Mohd Ramalan; Muhammad Akramshah Bin Ismail', subject: 'Manual Pick Up Charges – {TERM} – {MON} – {CO}', body: ML_MAN_BODY, sig: 'DEPT', files: 'MANUAL INVOICE KT <MON>.zip + MANUAL TRIP LIST KT <MON>.zip from GoStatement — one email per operator email (KEMB55 + MUSAFIR together)' };
+ML_TPL0.MAN_MS = { ...ML_TPL0.MAN_KT, name: 'Manual Pick Up Charges · MS', term: 'MS', cc: 'Aliff Haiqal Bin Badrul Hisyam; Muhammad Nurhafiz Mohd Ramalan; Wan Mohd Firdaous Bin Wan Ngah', files: 'MANUAL INVOICE MS <MON>.zip + MANUAL TRIP LIST MS <MON>.zip from GoStatement — one email per operator email' };
+const ML_PAGES = { OPPAY: ['OPPAY'], OPPAYMS: ['OPPAY_MS'], MANKT: ['MAN_KT'], MANMS: ['MAN_MS'], PRO: ['PRO_LKSA', 'PRO_SILK'], KLIA: ['KLIA'], KTMB: ['KTMB'], FERRY: ['MERSING', 'TG'], CASH: ['CASHLESS', 'SBST'] };
 // operator name in the report file → code in Bus Operators Summary (Bank in template CASHLESS); new ones are asked once and saved
 const ML_ALIAS0 = { 'GOPI': 'GOPI', 'GREEN TRANSIT LINER': 'GTL', 'LEAN HOCK BUS SDN BHD': 'LH', 'LEAN HOCK': 'LH', 'PERAK TRANSIT': 'PT', 'REDOMNI': 'RED OMNI', 'SP BUMI': 'SP BUMI', 'SOUTHERN': 'SOUTHERN OMNI', 'THE WAI THONG OMNIBUS': 'WAI THONG', 'WAWASAN SUTERA': 'WAWASAN', 'YOW HOE BUS': 'YHB', 'KR TRAVEL': 'KR', 'BLUE OMNI': 'BLUE OMNI', 'HUP SOON': 'HUPSOON', 'MUTIARA': 'MUTIARA' };
 // subject tag = the operator code in the report file names, e.g. OPERATOR SETTLEMENT REPORT (GEMBIRACE) → [GEMBIRACE];
@@ -5154,6 +5159,7 @@ function mlRoute(name) {
   let m;
   if (/BUS OPERATORS SUMMARY/.test(U)) return { kind: 'bos' };
   if (/PAYMENT SUMMARY/.test(U)) return { kind: 'skip', why: 'summary for checking — not sent to operators' };
+  if ((m = /^MANUAL\s+(INVOICE|TRIP LIST)\s+[A-Z]{3,9}\S*\s*-\s*(.+?)(?:\s*\(\d+\))?$/.exec(U))) return { man: m[1] === 'INVOICE' ? 'inv' : 'trip', op: m[2].trim() };
   if ((m = /SETTLEMENT PROLINTAS\s+(LKSA|SILK)\s+(\d{6})/.exec(U))) return { id: 'PRO_' + m[1], date: mlY6(m[2]) };
   if ((m = /DEBIT ADVICE\s*-\s*(LKSA|SILK)\b/.exec(U))) return { id: 'PRO_' + m[1] };
   if ((m = /MERSING SALES MASTERLIST\s+(\d{6})/.exec(U))) return { id: 'MERSING', date: mlY6(m[1]) };
@@ -5177,6 +5183,41 @@ function mlRoute(name) {
   if (kc) return { id: 'KLIA', op: kc, klia: /OPERATOR SETTLEMENT REPORT/.test(U) };
   if (/OPERATOR SETTLEMENT|INTEGRATION|TQMS/.test(U)) return { id: 'KLIA' };
   return null;
+}
+// GoStatement PDFs keep their text uncompressed: (text) Tj in drawing order
+function mlManRead(buf) {
+  const T = [...new TextDecoder('latin1').decode(buf).matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)].map(m => m[1].replace(/\\(.)/g, '$1'));
+  if (!T.length) return null;
+  const term = T.some(t => /KUALA TERENGGANU/i.test(t)) ? 'KT' : T.some(t => /MELAKA/i.test(t)) ? 'MS' : '', at = k => T[T.indexOf(k) + 1] || '', num = s => +String(s || '').replace(/[^\d.]/g, '');
+  if (T.includes('INVOICE')) { const i = T.indexOf('TOS Pick Up Charge'), j = T.indexOf('Invoice No.');
+    return { kind: 'inv', term, no: at('Invoice No.'), co: j >= 0 ? T[j + 2] : '', period: at('Sales Date:'), qty: i >= 0 ? num(T[i + 1]) : NaN, rate: i >= 0 ? num(T[i + 2]) : NaN, amt: i >= 0 ? num(T[i + 3]) : NaN, total: num(at('Grand Total')) }; }
+  const rows = []; for (let i = 0; i < T.length - 5; i++) if (/^\d+$/.test(T[i]) && /^\d\d\/\d\d\/\d{4}$/.test(T[i + 1])) { rows.push(T.slice(i + 1, i + 6).join(' | ')); i += 5; }
+  return { kind: 'trip', term, title: T[0] || '', rows };
+}
+const ML_MAN_TERM = { KT: 'Terminal Kuala Terengganu', MS: 'Terminal Melaka Sentral' };
+function mlManEmail(id, t, base, k, g) {
+  const err = [], ops = {}, inv = (ML.att[id] || []).map(a => a.man).filter(x => x && x.kind === 'inv' && !x.bad);
+  const cnt = (L, f) => L.reduce((o, x) => (o[f(x)] = (o[f(x)] || 0) + 1, o), {}), rates = cnt(inv, x => x.rate), nos = cnt(inv, x => x.no);
+  const std = +Object.keys(rates).sort((a, b) => rates[b] - rates[a])[0];
+  g.att.forEach(a => { const o = ops[a.op] = ops[a.op] || {}; if (!a.man || a.man.bad) err.push(`${a.name}: could not read the PDF`); else o[a.man.kind] = a.man; });
+  const lines = []; let tot = 0, mon = '';
+  Object.entries(ops).forEach(([op, o]) => {
+    const v = o.inv, tr = o.trip, n = op + ': ';
+    if (!v) { err.push(n + 'invoice missing'); return; }
+    if (!tr) err.push(n + 'trip list missing');
+    if (!/\/0*[1-9]\d*$/.test(v.no)) err.push(`${n}invoice no. ${v.no || '—'} has no running number`);
+    else if (nos[v.no] > 1) err.push(`${n}invoice no. ${v.no} is used by another operator`);
+    if (Math.round(v.qty * v.rate * 100) !== Math.round(v.amt * 100) || Math.round(v.amt * 100) !== Math.round(v.total * 100)) err.push(`${n}quantity × rate ≠ total`);
+    if (std && v.rate !== std) err.push(`${n}rate RM${v.rate.toFixed(2)} — the other invoices are RM${std.toFixed(2)}`);
+    if (tr) { const d = tr.rows.length - new Set(tr.rows).size; if (d) err.push(`${n}trip list has ${d} repeated row(s)`); if (tr.rows.length !== v.qty) err.push(`${n}trip list has ${tr.rows.length} rows but ${v.qty} trips are charged`); }
+    tot += Math.round(v.total * 100);
+    const e = /(\d\d)\/(\d\d)\/(\d\d)\s*$/.exec(v.period || ''); if (e) mon = new Date(2000 + +e[3], +e[2] - 1, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    lines.push(`Invoice No. ${v.no}: RM ${fmtC(Math.round(v.total * 100))} (${v.qty} trip${v.qty === 1 ? '' : 's'})${Object.keys(ops).length > 1 ? ' – ' + op : ''}`);
+  });
+  if (lines.length > 1) lines.push(`Total: RM ${fmtC(tot)}`);
+  const co = (g.to.length && g.title) || (Object.values(ops)[0] || {}).inv?.co || g.raw, V = { TERM: ML_MAN_TERM[t.term] || t.term, MON: mon || '{MON}', INV: lines.join('\n'), CO: co };
+  const att = g.att.slice().sort((a, b) => (a.man && a.man.kind === 'inv' ? 0 : 1) - (b.man && b.man.kind === 'inv' ? 0 : 1) || (a.op < b.op ? -1 : 1));
+  return { ...base, key: id + ':' + k, title: `${co} — ${g.codes.join(' · ')}`, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject: mlFill(t.subject, V), text: mlFill(t.body, V), att, unknownOp: !g.to.length ? g.raw : null, per: t.per, manErr: err, amtC: tot };
 }
 // operator name from a CASHLESS / SBST file → directory code
 function mlCashCode(op) {
@@ -5220,6 +5261,7 @@ function mlEmails0(id) {
       else { code = mlCashCode(a.op); const x = code && mlDir('CASH')[code]; key = code ? 'c:' + code : 'o:' + mlKeyN(a.op); to = x ? mlRcpt(x.to) : []; title = x ? `${x.name} (${code})` : a.op; }
       if (!G.has(key)) G.set(key, { codes: [], to, title, att: [], raw: a.op, code }); const g = G.get(key); if (code && !g.codes.includes(code)) g.codes.push(code); g.att.push(a);
     });
+    if (t.man) return [...G.entries()].map(([k, g]) => mlManEmail(id, t, base, k, g));
     return [...G.entries()].map(([k, g]) => ({ ...base, key: id + ':' + k, title: t.per === 'kt' ? `${g.title} — ${g.codes.join(' · ')}` : g.title, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject, text, att: g.att, unknownOp: !g.to.length ? g.raw : null, per: t.per }));
   }
   return [{ ...base, key: id, title: t.name, to: mlRcpt(t.to), subject, text: id === 'KTMB' ? mlKtmText(text, att) : mlFerText(text, att), att, need: t.need }];
@@ -5284,6 +5326,7 @@ function mlProblems(e) {
   else if (!e.to.some(r => r.email)) p.push('No To address');
   const miss = [...e.to, ...e.cc].filter(r => !r.email && r.name !== e.unknownOp).map(r => r.name); if (miss.length) p.push(`No email address for: ${miss.join(', ')} (fill in once: Settings → Email contacts & signature)`);
   if (/\{[A-Z0-9]+\}/.test(e.subject + e.text)) p.push('A {token} was not filled');
+  if (e.manErr) p.push(...e.manErr);
   if (e.id !== 'EMERGE') {
     if (!e.att.length) p.push('No attachment');
     else { const ml = e.att.filter(a => a.pay != null), noPay = ml.length && ml.every(a => a.pay <= 0);   // nothing to pay (NET PAYABLE ≤ 0): no bank transfer, so no Debit Advice
@@ -5417,8 +5460,10 @@ async function mlAddFiles(files, quiet) {
     const r = mlRoute(f.name) || {};
     if (r.kind === 'bos') { const rep = await mlReadBos(f); toast('Email directory updated · ' + rep.join(' · ')); if (typeof ML_HF === 'function') await ML_HF([f]); S.tab = 'Q'; continue; }
     if (r.kind === 'skip') { skip.push(`${f.name} (${r.why})`); continue; }
+    if (r.man) { r.manX = mlManRead(await f.arrayBuffer()); r.id = r.manX && r.manX.term ? 'MAN_' + r.manX.term : (/^MAN_/.test(curId() || '') ? curId() : 'MAN_KT'); }
     const id = r.id || curId(); if (!id) { skip.push(f.name); continue; }
     const a = { name: f.name, size: f.size, buf: await f.arrayBuffer(), op: r.op || (id === 'KLIA' ? ML.kop : '') };
+    if (r.man) a.man = r.manX || { kind: r.man, bad: true };
     a.pay = await mlFerPay(a);
     const L = ML.att[id] = ML.att[id] || []; const i = L.findIndex(x => x.name === a.name); if (i >= 0) L.splice(i, 1); L.push(a);
     if (id === 'KLIA' && a.op) ML.kon[a.op] = true;
@@ -5479,6 +5524,7 @@ function mlTplEditor(id) {
 function mlDateBar(id) {
   const t = mlT(id), D = mlDates(id);
   const inp = (k, lab) => `<label class="fld">${lab}<input type="date" class="in" data-act="mldate" data-id="${id}" data-k="${k}" value="${esc(D[k] || '')}"></label>`;
+  if (t.man) return '<span class="hint">Month, invoice no., amount and trips are read from the PDFs — no date to pick.</span>';
   if (t.when === 'range') return inp('a', 'From') + inp('b', 'To');
   if (t.when === 'klia') return inp('a', 'From (12.00am)') + inp('b', 'To (12.00am)');
   if (t.when === 'days') return inp('a', 'First day') + inp('b', 'Last day');
@@ -7974,7 +8020,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.5';
+const SE_VER = 'v1.6';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
@@ -8100,7 +8146,7 @@ document.addEventListener('change', async e => {
     ['col', 'Collection', has('O') ? [{ k: 'O', co: 'QR', name: 'QR NSS', sub: 'RevPay → bank · received · outstanding' }, { k: 'O', co: 'WP', name: 'WavPay', sub: 'WavPay → bank · received · outstanding' }] : []],
     ['mail', 'Email', [
       ...(has('E') ? [{ k: 'E', et: 'KT', name: 'Kuala Terengganu', sub: 'Daily settlement to operators' }, { k: 'E', et: 'MS', name: 'Melaka Sentral', sub: 'Daily settlement to operators' }] : []),
-      { k: 'Q', mail: 'OPPAY', name: 'Operator Payment KT', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'OPPAYMS', name: 'Operator Payment MS', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'PRO', name: 'Prolintas', sub: 'LKSA · SILK settlement' },
+      { k: 'Q', mail: 'OPPAY', name: 'Operator Payment KT', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'OPPAYMS', name: 'Operator Payment MS', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'MANKT', name: 'Manual Pick Up KT', sub: 'Monthly manual invoice + trip list' }, { k: 'Q', mail: 'MANMS', name: 'Manual Pick Up MS', sub: 'Monthly manual invoice + trip list' }, { k: 'Q', mail: 'PRO', name: 'Prolintas', sub: 'LKSA · SILK settlement' },
       { k: 'Q', mail: 'KLIA', name: 'KLIA TQMS', sub: 'One email per operator' }, { k: 'Q', mail: 'KTMB', name: 'KTMB', sub: 'ETS & Komuter revenue sharing' },
       { k: 'Q', mail: 'FERRY', name: 'Mersing · Tanjung Gemok', sub: 'Settlement statement' }, { k: 'Q', mail: 'CASH', name: 'Cashless · SBST & MY30', sub: 'Weekly sales report, one per operator' },
       { k: 'Q', mail: 'SET', name: 'Contacts & signature', sub: 'Sender · contacts · signature · how to send', s: 1 }]],
