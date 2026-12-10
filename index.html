@@ -4306,11 +4306,15 @@ function cuFind(P, tables) {
 }
 function cuParse(P, tables) {
   const loc = cuFind(P, tables); if (!loc) return null;
-  const g = loc.t.g, H = g[loc.i].map(c => clean(c)), rows = [];
+  const g = loc.t.g, H = g[loc.i].map(c => clean(c)), rows = [], at = new Map();
+  H.forEach((h, k) => { if (h) at.set(h, k); });   // a repeated header keeps the last column, as before
+  // one object literal per row: adding 20+ keys one by one turns V8 objects into slow dictionaries (~1.8 KB/row; 1M rows ≈ 2 GB)
+  const mk = at.has('__proto__') ? null : Function('r', `return {${[...at].map(([h, k]) => `${JSON.stringify(h)}:r[${k}]`).join(',')}}`);
   for (let r = loc.i + 1; r < g.length; r++) {
     const row = g[r]; if (!row.some(c => c !== '' && c != null)) { if (rows.length) break; else continue; }
     if (row.some(c => typeof c === 'string' && /^(grand\s*)?total\b/i.test(c))) break;
     if (!rows.length && !row.some(c => typeof c === 'number' || (typeof c === 'string' && num(c) !== null))) continue;   // second header line (sub-headers)
+    if (mk) { rows.push(mk(row)); continue; }
     const o = {}; H.forEach((h, k) => { if (h) o[h] = row[k]; }); rows.push(o);
   }
   return { H: H.filter(Boolean), rows };
@@ -4394,9 +4398,75 @@ function cuImport(file, tables, chip) {
 }
 EXT.fallback.push((file, tables, text, chip) => cuImport(file, tables, chip));
 // Custom Projects tab open → this file is for Custom Projects, whatever it is (xlsx any sheet, CSV/TSV/TXT, HTML/XLS report)
+// big xlsx (bank/PSP exports: 150k+ rows, 200 MB of sheet XML): ExcelJS builds every cell as an object and hangs, so read the
+// sheet XML straight from the zip, streamed and decompressed natively, into the same grid sheetGrid gives (strings cleaned, date-formatted numbers → Date)
+async function cuXlsxFast(buf, onPct) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf), ent = {};
+  let e = u8.length - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--; if (e < 0) throw new Error('Not a valid xlsx (zip)');
+  for (let p = dv.getUint32(e + 16, true), n = dv.getUint16(e + 10, true); n--; ) {
+    const nl = dv.getUint16(p + 28, true), name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl)), lo = dv.getUint32(p + 42, true);
+    ent[name.replace(/^\//, '')] = { m: dv.getUint16(p + 10, true), cs: dv.getUint32(p + 20, true), us: dv.getUint32(p + 24, true), at: lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true) };
+    p += 46 + nl + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+  }
+  const stream = n => { const x = ent[n], s = new Blob([u8.subarray(x.at, x.at + x.cs)]).stream(); return (x.m ? s.pipeThrough(new DecompressionStream('deflate-raw')) : s).pipeThrough(new TextDecoderStream()); };
+  const text = async n => { if (!ent[n]) return ''; let t = ''; for await (const c of stream(n)) t += c; return t; };
+  const unx = s => s.indexOf('&') < 0 ? s : s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, k) => k[0] === '#' ? String.fromCodePoint(k[1] === 'x' || k[1] === 'X' ? parseInt(k.slice(2), 16) : +k.slice(1)) : { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[k.toLowerCase()]);
+  const tjoin = s => { let o = '', m; const re = /<t\b[^>]*>([^<]*)<\/t>/g; while ((m = re.exec(s))) o += m[1]; return unx(o); };
+  const sst = []; { const t = await text('xl/sharedStrings.xml'), re = /<si>([\s\S]*?)<\/si>/g; let m; while ((m = re.exec(t))) sst.push(tjoin(m[1])); }
+  const st = await text('xl/styles.xml'), fmts = {}, isDate = [];
+  st.replace(/<numFmt\b[^>]*numFmtId="(\d+)"[^>]*formatCode="([^"]*)"/g, (m, id, code) => { fmts[id] = /[dmyhs]/i.test(unx(code).replace(/\[[^\]]*\]|"[^"]*"|\\./g, '')); });
+  ((st.match(/<cellXfs\b[\s\S]*?<\/cellXfs>/) || [''])[0].match(/<xf\b[^>]*/g) || []).forEach(x => { const id = +((x.match(/numFmtId="(\d+)"/) || [])[1] || 0); isDate.push(id >= 14 && id <= 22 || id >= 45 && id <= 47 || !!fmts[id]); });
+  const rels = {}; (await text('xl/_rels/workbook.xml.rels')).replace(/<Relationship\b[^>]*/g, r => { const id = (r.match(/\bId="([^"]+)"/) || [])[1], tg = (r.match(/\bTarget="([^"]+)"/) || [])[1]; if (id && tg) rels[id] = tg.replace(/^\/?(xl\/)?/, 'xl/'); });
+  const sheets = ((await text('xl/workbook.xml')).match(/<sheet\b[^>]*/g) || []).filter(s => !/state="(hidden|veryHidden)"/.test(s)).map(s => rels[(s.match(/r:id="([^"]+)"/) || [])[1]]).filter(n => ent[n]);
+  const attr = (a, k) => { const i = a.indexOf(k); return i < 0 ? null : a.slice(i + k.length, a.indexOf('"', i + k.length)); };
+  const col = ref => { let c = 0; for (let i = 0; i < ref.length; i++) { const k = ref.charCodeAt(i); if (k < 65) break; c = c * 26 + k - 64; } return c - 1; };
+  const tables = [], total = sheets.reduce((s, n) => s + ent[n].us, 0); let done = 0, lastPct = -1;
+  for (const n of sheets) {
+    const g = []; let rest = '';
+    // most cells need no cleaning (skip 3 regex passes); a slice() would keep the whole 200 MB segment alive (V8 sliced string), so copy it
+    // flat, and share repeated values (outlet, scheme, MDR …) — 1M rows otherwise needs ~4 GB
+    const pool = new Map(), cl = s => { let x = pool.get(s); if (x === undefined) { x = /^[^\s ]*$|^\S(?:[^\s ]| (?! ))*\S$/.test(s) ? (s + ' ').slice(0, -1) : clean(s); if (pool.size < 2e5) pool.set(x, x); } return x; };
+    const tag = (s, i, t) => { const k = s.charCodeAt(i + t.length); return k === 32 || k === 62 || k === 47; };   // "<row " not "<rowBreaks"
+    const eat = seg => {   // indexOf scanner: ~8× faster than regex on 200 MB
+      for (let i = 0; ;) {
+        let rs = seg.indexOf('<row', i); while (rs >= 0 && !tag(seg, rs, '<row')) rs = seg.indexOf('<row', rs + 4); if (rs < 0) break;
+        const rt = seg.indexOf('>', rs), rn = attr(seg.slice(rs, rt), ' r="'), ri = rn ? +rn - 1 : g.length; while (g.length < ri) g.push([]);
+        const row = []; g[ri] = row; if (seg.charCodeAt(rt - 1) === 47) { i = rt + 1; continue; }
+        const re = seg.indexOf('</row>', rt); i = re + 6;
+        for (let j = rt + 1; ;) {
+          let cs = seg.indexOf('<c', j); while (cs >= 0 && cs < re && !tag(seg, cs, '<c')) cs = seg.indexOf('<c', cs + 2); if (cs < 0 || cs >= re) break;
+          const ct = seg.indexOf('>', cs), a = seg.slice(cs + 2, ct), self = seg.charCodeAt(ct - 1) === 47, ce = self ? ct : seg.indexOf('</c>', ct);
+          const body = self ? '' : seg.slice(ct + 1, ce); j = self ? ct + 1 : ce + 4;
+          const ref = attr(a, 'r="'), ci = ref ? col(ref) : row.length, t = attr(a, ' t="');
+          const vi = body.indexOf('<v>'), raw = vi < 0 ? null : body.slice(vi + 3, body.indexOf('</v>', vi));
+          let v = '';
+          if (t === 'inlineStr') v = clean(tjoin(body));
+          else if (raw === null) v = '';
+          else if (t === 's') v = cl(sst[+raw] || '');
+          else if (t === 'str') v = cl(unx(raw));
+          else if (t === 'b') v = raw === '1';
+          else if (t === 'e') v = '';
+          else { const x = +raw; v = isNaN(x) || raw === '' ? cl(unx(raw)) : isDate[+(attr(a, ' s="') || 0)] ? new Date(Math.round((x - 25569) * 864e5)) : x; }
+          while (row.length < ci) row.push(''); row[ci] = v;
+        }
+      }
+    };
+    for await (const chunk of stream(n)) {
+      done += chunk.length; const s = rest + chunk, k = s.lastIndexOf('</row>');
+      if (k < 0) { rest = s; continue; } eat(s.slice(0, k + 6)); rest = s.slice(k + 6);
+      const pct = Math.floor(done / total * 100); if (onPct && pct !== lastPct) { lastPct = pct; await onPct(pct); }
+    }
+    eat(rest);
+    const W = g.reduce((w, r) => Math.max(w, r.length), 0); g.forEach(r => { while (r.length < W) r.push(''); });
+    tables.push({ g });
+  }
+  return tables;
+}
 EXT.custom = async (file, buf, chip) => {
   const u = new Uint8Array(buf.slice(0, 2)); let tables;
-  if (u[0] === 0x50 && u[1] === 0x4b) tables = (await loadXlsx(buf)).worksheets.filter(w => w.state !== 'hidden' && w.state !== 'veryHidden').map(ws => sheetGrid(ws));
+  const bt = typeof document !== 'undefined' && document.getElementById('busyTxt'), lbl = bt && bt.textContent;
+  if (u[0] === 0x50 && u[1] === 0x4b && buf.byteLength > 4e6) tables = await cuXlsxFast(buf, async p => { if (bt) { bt.textContent = `${lbl} · ${p}%`; await new Promise(r => setTimeout(r)); } });
+  else if (u[0] === 0x50 && u[1] === 0x4b) tables = (await loadXlsx(buf)).worksheets.filter(w => w.state !== 'hidden' && w.state !== 'veryHidden').map(ws => sheetGrid(ws));
   else if (u[0] === 0x25 && u[1] === 0x50) { chip.kind = 'PDF — not a table'; chip.note = 'Export the report as Excel/CSV and drop that'; return chip; }
   else { const txt = new TextDecoder('utf-8').decode(buf); tables = looksCsv(file.name, txt) ? [parseCsv(txt)] : htmlTables(txt).tables; }
   const r = (CU.list.length && await cuIngest(file, tables, chip)) || cuImport(file, tables, chip);
@@ -4578,8 +4648,12 @@ async function cuZip(files) {   // files: [[name, Uint8Array[] chunks]]
   if (typeof CompressionStream === 'undefined') { const z = new JSZip(); files.forEach(([n, ch]) => z.file(n, new Blob(ch))); return z.generateAsync({ type: 'blob', mimeType: XLSX_MIME, compression: 'DEFLATE' }); }
   const enc = new TextEncoder(), out = [], cen = []; let off = 0;
   for (const [name, chunks] of files) {
-    let crc = 0xFFFFFFFF, size = 0; for (const ch of chunks) { size += ch.length; for (let i = 0; i < ch.length; i++) crc = CU_CRC[(crc ^ ch[i]) & 255] ^ (crc >>> 8); } crc = (crc ^ 0xFFFFFFFF) >>> 0;
-    const data = new Uint8Array(await new Response(new Blob(chunks).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    // gzip = 10-byte header + the same deflate data + CRC32 + size: the browser computes the CRC natively (the JS loop took ~6 s per 600k rows)
+    const gz = new Uint8Array(await new Response(new Blob(chunks).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()), gv = new DataView(gz.buffer);
+    let size = 0; for (const ch of chunks) size += ch.length;
+    let crc, data;
+    if (gz[3] === 0) { crc = gv.getUint32(gz.length - 8, true); data = gz.subarray(10, gz.length - 8); }
+    else { crc = 0xFFFFFFFF; for (const ch of chunks) for (let i = 0; i < ch.length; i++) crc = CU_CRC[(crc ^ ch[i]) & 255] ^ (crc >>> 8); crc = (crc ^ 0xFFFFFFFF) >>> 0; data = new Uint8Array(await new Response(new Blob(chunks).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()); }
     const nm = enc.encode(name), h = new DataView(new ArrayBuffer(30));
     h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, 8, true); h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, size, true); h.setUint16(26, nm.length, true);
     const c = new DataView(new ArrayBuffer(46)); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(10, 8, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, size, true); c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
@@ -4618,7 +4692,7 @@ function cuDrawingXml(anchors) {   // anchors: [[fromCol, fromRow, toCol, toRow]
 // one sheet: title block (plain / colour banner / centred letterhead / KPI cards) in rows 1-3, header in row 4, then the body.
 // extra.table → the block becomes a real Excel Table (filter buttons, the chosen built-in table style, its own Total Row); extra.charts → a drawing
 function cuSheetXml(T, P, title, sub, head, body, widths, extra = {}) {
-  const enc = new TextEncoder(), chunks = [], h0 = 4, L = k => colL(k + 1), n = head.length, end = L(Math.max(n, 2) - 1), merges = [], rh = T.rowH ? ` ht="${T.rowH}" customHeight="1"` : '';
+  const enc = new TextEncoder(), chunks = [], h0 = 4, LC = [], L = k => LC[k] || (LC[k] = colL(k + 1)), n = head.length, end = L(Math.max(n, 2) - 1), merges = [], rh = T.rowH ? ` ht="${T.rowH}" customHeight="1"` : '';
   const span = (r, v, s, h) => { merges.push('A' + r + ':' + end + r); return `<row r="${r}"${h ? ` ht="${h}" customHeight="1"` : ''}>${Array.from({ length: Math.max(n, 2) }, (_, k) => cuCell(L(k) + r, k ? null : v, s)).join('')}</row>`; };
   const hd = extra.table ? head : head.map(t => T.upper ? String(t).toUpperCase() : t);
   let top;
@@ -8422,7 +8496,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.14';
+const SE_VER = 'v1.15';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
