@@ -5130,7 +5130,7 @@ function emNotes(P, r) {
   P.cols.slice(0, -1).forEach((c, j) => { if (EM_STD.test(c.label.trim())) return;
     const hit = per.filter(p => Math.round(p.vals[j] * 100)); if (!hit.length) return;
     const sen = hit.reduce((s, p) => s + Math.round(p.vals[j] * 100), 0);
-    const dd = hit.map(p => esc(p.date)); N.push(`<b>${esc(c.label.trim())}</b> of RM ${emM(Math.abs(sen) / 100)} ${sen < 0 ? 'deducted' : 'added'}${per.length > 1 ? ` on ${dd.length > 1 ? dd.slice(0, -1).join(', ') + ' and ' + dd[dd.length - 1] : dd[0]}` : ''}`); });
+    const dd = hit.map(p => esc(p.date)); N.push(`<b>${esc(c.label.trim())}</b> of RM ${emM(Math.abs(sen) / 100)} ${sen < 0 ? 'deducted' : 'added'}${r.per.length > 1 ? ` on ${dd.length > 1 ? dd.slice(0, -1).join(', ') + ' and ' + dd[dd.length - 1] : dd[0]}` : ''}`); });
   const out = [];
   if (N.length) out.push(`Please note that this settlement includes ${N.length > 1 ? N.slice(0, -1).join(', ') + ' and ' + N[N.length - 1] : N[0]}.`);
   // negative = undersales c/f, recovered from the operator's next sales (same wording as the sent Mersing email 02/11/2026)
@@ -5141,7 +5141,8 @@ function emBody(P, r) {
   const name = eName(P), rng = eDateRange(P), cols = P.cols, K = cols.length;
   const bd = 'border:1px solid #9DB3C2', td = `${bd};padding:6px 8px;${EM_F};font-size:10pt;color:#000`, th = `${bd};padding:22px 8px;${EM_F};font-size:9pt;font-weight:bold;color:#fff;background:#0F2B3D;text-align:center;vertical-align:middle`;
   const fin = 'background:#E9F7FA';
-  const rows = (r.per.some(p => p.has) ? r.per.filter(p => p.has) : r.per).map((p, i) => `<tr><td style="${td};text-align:center">${i + 1}</td><td style="${td};text-align:center">${esc(p.date)}</td><td style="${td};text-align:center">${esc(p.co)}</td>`
+  // every day of the period gets a row, also a day without sales (all '-')
+  const rows = r.per.map((p, i) => `<tr><td style="${td};text-align:center">${i + 1}</td><td style="${td};text-align:center">${esc(p.date)}</td><td style="${td};text-align:center">${esc(p.co)}</td>`
     + cols.map((c, j) => `<td style="${td};text-align:right${j === K - 1 ? ';' + fin : ''}">${emM(j < K - 1 ? p.vals[j] : p.fin)}</td>`).join('') + '</tr>').join('');
   const g = 'color:#667884';
   return `<div style="${EM_F};font-size:11pt;color:#000">
@@ -8599,7 +8600,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.17';
+const SE_VER = 'v1.18';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
