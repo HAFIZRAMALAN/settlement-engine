@@ -5600,7 +5600,7 @@ const ML_SIG0 = {
   SITI: { a: 'SITI FADHILAH  |  ', b: 'Finance Executive', bb: true, img: true }
 };
 // names shown in To / Cc without an address: fill once in Email contacts & signature
-const ML_PEOPLE0 = [['Muhammad Nurhafiz Mohd Ramalan', 'nurhafiz@gohub.com.my'], ['TCB - Suraini Dahalan', 'suraini@tenangcapital.com'], ['Aliff Haiqal Bin Badrul Hisyam', ''], ['Muhammad Akramshah Bin Ismail', ''], ['Fazniel Nasyraaf Abdul Rauf', ''], ['Tan Shou Chuan', ''], ['Yee Hew Fai', ''], ['Chong Ling Chien', ''], ['Tan Yew Miew', ''], ['Shawn Saw', ''], ['Kelvin Chew', '']];
+const ML_PEOPLE0 = [['Muhammad Nurhafiz Mohd Ramalan', 'nurhafiz@gohub.com.my'], ['TCB - Suraini Dahalan', 'suraini@tenangcapital.com'], ['Aliff Haiqal Bin Badrul Hisyam', 'aliff.haiqal@gohub.com.my'], ['Muhammad Akramshah Bin Ismail', ''], ['Fazniel Nasyraaf Abdul Rauf', 'fazniel@gohub.com.my'], ['Tan Shou Chuan', 'james@gohub.com.my'], ['Yee Hew Fai', ''], ['Chong Ling Chien', ''], ['Tan Yew Miew', ''], ['Shawn Saw', ''], ['Kelvin Chew', '']];
 const ML_FERRY_CC = 'Chong Ling Chien; Yee Hew Fai; Aliff Haiqal Bin Badrul Hisyam; Muhammad Nurhafiz Mohd Ramalan; Kelvin Chew';
 const ML_PRO_BODY = "Dear All,\n\nPlease find attached the settlement for the TOL payment for {DATE}, with the payment advice and detailed report.\n\nThank you.";
 const ML_KLIA_DA = 'Dear Sir/Madam,\n\nPlease find attached the settlement report for {L1}, 12:00 AM to {L2}, 12:00 AM.\n\n{CORP}Kindly notify us of any discrepancy within three (3) working days, after which the settlement will be considered final.\n\nThank you.';
@@ -5739,6 +5739,10 @@ function mlRoute(name) {
   if (/REVENUESHARING/.test(U)) return { id: 'KTMB' };
   if ((m = /^CASHLESS\s+(.+?)\s+(\d{6})\s*-\s*(\d{6})$/.exec(U))) return { id: 'CASHLESS', op: m[1], date: mlD6(m[2]), date2: mlD6(m[3]) };
   if ((m = /^SBST\s*&?\s*MY30\s+(.+?)\s+(\d{6})\s*-\s*(\d{6})$/.exec(U))) return { id: 'SBST', op: m[1], date: mlD6(m[2]), date2: mlD6(m[3]) };
+  // REPORT EMAIL WAWASAN 261130 - 06.xlsx: the discrepancy sheets → the Wawasan SBST email (amounts read from the sheets)
+  if ((m = /^REPORT EMAIL WAWASAN\b(?:.*?(\d{6})\s*-\s*(\d{6}|\d{2})\b)?/.exec(U))) { const d1 = m[1] ? mlY6(m[1]) : null; let d2 = null;
+    if (d1 && m[2]) d2 = m[2].length === 6 ? mlY6(m[2]) : (x => x < d1 ? new Date(d1.getFullYear(), d1.getMonth() + 1, +m[2]) : x)(new Date(d1.getFullYear(), d1.getMonth(), +m[2]));
+    return { id: 'SBST', op: 'WAWASAN SUTERA', waw: true, ...(d1 ? { date: d1 } : {}), ...(d2 ? { date2: d2 } : {}) }; }
   // OperatorPayment MS LA HOLIDAYS 261120 - 22.pdf → MS, "LA HOLIDAYS", 20/11/2026 - 22/11/2026 (the email date comes from the file)
   if ((m = /OPERATOR\s*PAYMENT\s+(KT|MS)\s+(.+?)(?:\s+(\d{6})(?:\s*-\s*(\d{6}|\d{2}))?)?\s*(?:\(\d+\))?\s*$/.exec(U.replace(/\.[A-Z0-9]+$/, '').replace(/OPERATORPAYMENT/, 'OPERATOR PAYMENT')))) {
     const d1 = m[3] ? mlY6(m[3]) : null; let d2 = null;
@@ -5787,6 +5791,42 @@ function mlManEmail(id, t, base, k, g) {
   const cc = [...base.cc, ...mlRcpt(g.dcc || '')].filter((r, i, a) => !r.email || a.findIndex(y => (y.email || '').toLowerCase() === r.email.toLowerCase()) === i);
   return { ...base, cc, key: id + ':' + k, title: `${co} — ${g.codes.join(' · ')}`, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject: mlFill(t.subject, V), text: mlFill(t.body, V), att, unknownOp: !g.to.length ? g.raw : null, per: t.per, manErr: err, amtC: tot };
 }
+// Wawasan SBST email (as sent 15/12/2026 for 23/11–29/11/2026): one email for Wawasan and Wawasan Sutera, with the
+// discrepancy sheets of REPORT EMAIL WAWASAN ….xlsx listed by sheet — reason and amount (sum of Price) come from the file
+const ML_WAW_SHEET = { 'SBSF': ['Wawasan', 'SBSF sales included under SBST'], 'SBST': ['Wawasan Sutera', 'SBST sales included under SBSF'], 'TNG': ['Wawasan', 'Invalid TNGO sales due to Invalid Sales'], 'TNG SUTERA': ['Wawasan Sutera', 'Invalid TNGO sales due to unknown Terminal ID and Terminal Batch No'] };
+const ML_WAW_SUBJ = 'Sales Report MYBUS SBST & MY30 - Wawasan and Wawasan Sutera ({FROM} - {TO})';
+const ML_WAW_BODY = 'Dear Sir/Madam,\n\nPlease find attached the sales report for MYBUS SBST & MY30 covering the period from {FROM} – {TO} for Wawasan and Wawasan Sutera.\n\n{DISC}Kindly let us know if you require any further information or clarification.\n\nThank you.';
+async function mlWawRead(a) {
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.load(a.buf.slice(0)); const out = [];
+  wb.worksheets.forEach(ws => {
+    if (ws.state && ws.state !== 'visible') return;
+    let pc = 0, cc = 0, sen = 0, n = 0, bad = 0, co = '';
+    ws.getRow(1).eachCell((c, i) => { const h = mlCellTxt(c).trim().toUpperCase(); if (h === 'PRICE') pc = i; if (h === 'COMPANY NAME') cc = i; });
+    if (!pc) return;
+    // data rows: a number in No (col A); the total row under them is a formula and is not counted
+    ws.eachRow((row, r) => { if (r < 2 || typeof row.getCell(1).value !== 'number') return; const v = row.getCell(pc).value, x = typeof v === 'number' ? v : v && typeof v.result === 'number' ? v.result : NaN;
+      if (isNaN(x)) bad++; else { sen += Math.round(x * 100); n++; } if (cc && !co) co = mlCellTxt(row.getCell(cc)).trim(); });
+    out.push({ sheet: ws.name.trim(), n, sen, bad, co });
+  });
+  return out;
+}
+function mlWawEmail(base, t, k, g) {
+  const err = [], xs = g.att.filter(a => a.waw), V0 = mlTokens('SBST');
+  if (xs.length > 1) err.push(`${xs.length} REPORT EMAIL WAWASAN files attached — keep one`);
+  const L = xs.length ? xs[xs.length - 1].wd : null; let disc = '';
+  if (xs.length && !L) err.push('REPORT EMAIL WAWASAN: could not read the Excel file');
+  if (L) {
+    if (!L.length) err.push('REPORT EMAIL WAWASAN: no sheet with a Price column');
+    const parts = L.map((x, i) => { const m = ML_WAW_SHEET[x.sheet.toUpperCase()];
+      if (!m) err.push(`REPORT EMAIL WAWASAN: sheet “${x.sheet}” is new — check its heading and reason in the wording`);
+      if (x.bad) err.push(`REPORT EMAIL WAWASAN: sheet “${x.sheet}” has ${x.bad} row(s) with no Price`);
+      return `Sheet ${i + 1} – ${m ? m[0] : x.sheet}\nReason: ${m ? m[1] : x.sheet}\nAmount Involved: RM ${fmtC(x.sen)}`; });
+    disc = 'As per discussion with the IT Team, please refer to the attached sheets for the discrepancies/adjustments identified, together with the respective reasons and amounts as follows:\n\n' + parts.join('\n\n') + '\n\n';
+  }
+  const att = g.att.slice().sort((a, b) => (a.waw ? 1 : 0) - (b.waw ? 1 : 0));
+  return { ...base, key: 'SBST:' + k, title: g.title + ' · Wawasan and Wawasan Sutera', to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject: mlFill(ML_WAW_SUBJ, V0), text: mlFill(ML_WAW_BODY, { ...V0, DISC: disc }), att, unknownOp: !g.to.length ? g.raw : null, per: 'cash', manErr: err,
+    need: [['^SBST', 'SBST MY30 Wawasan Sutera ….pdf'], ['REPORT EMAIL WAWASAN', 'REPORT EMAIL WAWASAN ….xlsx (discrepancy sheets)']] };
+}
 // operator name from a CASHLESS / SBST file → directory code
 function mlCashCode(op) {
   const D = mlDir('CASH'), k = mlKeyN(op), A = { ...ML_ALIAS0, ...mlCfg().alias };
@@ -5830,7 +5870,8 @@ function mlEmails0(id) {
       if (!G.has(key)) G.set(key, { codes: [], to, title, att: [], raw: a.op, code, dcc }); const g = G.get(key); if (code && !g.codes.includes(code)) g.codes.push(code); g.att.push(a);
     });
     if (t.man) return [...G.entries()].map(([k, g]) => mlManEmail(id, t, base, k, g));
-    return [...G.entries()].map(([k, g]) => ({ ...base, key: id + ':' + k, title: t.per === 'kt' ? `${g.title} — ${g.codes.join(' · ')}` : g.title, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject, text, att: g.att, unknownOp: !g.to.length ? g.raw : null, per: t.per }));
+    const W = id === 'SBST' && G.has('c:WAWASAN') ? mlWawEmail(base, t, 'c:WAWASAN', G.get('c:WAWASAN')) : null; if (W) G.delete('c:WAWASAN');
+    return (W ? [W] : []).concat([...G.entries()].map(([k, g]) => ({ ...base, key: id + ':' + k, title: t.per === 'kt' ? `${g.title} — ${g.codes.join(' · ')}` : g.title, to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject, text, att: g.att, unknownOp: !g.to.length ? g.raw : null, per: t.per })));
   }
   return [{ ...base, key: id, title: t.name, to: mlRcpt(t.to), subject, text: id === 'KTMB' ? mlKtmText(text, att) : mlFerText(text, att), att, need: t.need }];
 }
@@ -6080,6 +6121,7 @@ async function mlAddFiles(files, quiet) {
     const id = r.id || curId(); if (!id) { skip.push(f.name); continue; }
     const a = { name: f.name, size: f.size, buf: await f.arrayBuffer(), op: r.op || (id === 'KLIA' ? ML.kop : '') };
     if (r.man) a.man = r.manX || { kind: r.man, bad: true };
+    if (r.waw) { a.waw = true; a.wd = null; if (/\.xlsx$/i.test(f.name) && typeof ExcelJS !== 'undefined') { try { a.wd = await mlWawRead(a); } catch (er) { } } }
     a.pay = await mlFerPay(a);
     const L = ML.att[id] = ML.att[id] || []; const i = L.findIndex(x => x.name === a.name); if (i >= 0) L.splice(i, 1); L.push(a);
     if (id === 'KLIA' && a.op) ML.kon[a.op] = true;
@@ -8642,7 +8684,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.19';
+const SE_VER = 'v1.20';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
