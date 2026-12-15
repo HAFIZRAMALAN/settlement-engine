@@ -6020,20 +6020,10 @@ async function mlPreflight(list) {
   if (!r || !r.ok) { toast(r && r.error && r.error !== 'not found' ? 'Drafts / Sent could not be checked: ' + r.error : 'Your Outlook Helper is an older version and cannot check for double emails — press ⬇ Download Outlook Helper and open the file once', 'warn'); return list; }
   const at = (e, w) => r.hit.find(h => h.in === w && mlTwin(e, h)), dr = list.filter(e => at(e, 'draft')), se = list.filter(e => !dr.includes(e) && at(e, 'sent')), fresh = list.filter(e => !dr.includes(e) && !se.includes(e));
   const gap = mlGaps(list, r.subjects), bo = [...new Map(r.bounce.filter(b => list.some(e => [...e.to, ...e.cc].some(x => (x.email || '').toLowerCase() === b.to))).map(b => [b.to, b])).values()];
-  if (!dr.length && !se.length && !gap.length && !bo.length) return list;
-  const nm = L => L.map(e => esc(e.title || e.subject)).join(', '), sec = (t, b) => `<h4 style="margin:12px 0 4px">${t}</h4><div class="muted">${b}</div>`;
-  return new Promise(done => {
-    const el = document.createElement('div'); el.className = 'plp';
-    el.innerHTML = `<div class="box" role="dialog" aria-modal="true" aria-label="Check before making emails" style="width:min(680px,96vw)"><h4 style="margin:0;padding:16px 20px;border-bottom:1px solid var(--line)">Check before making ${list.length} email${list.length > 1 ? 's' : ''}</h4><div style="padding:6px 20px 16px;max-height:60vh;overflow:auto">
-      ${dr.length ? sec(`${dr.length} already in Drafts`, `${nm(dr)}<br>Not made again. If the old draft is wrong, delete it in Outlook first.`) : ''}
-      ${se.length ? sec(`${se.length} already SENT (${esc([...new Set(se.map(e => at(e, 'sent').at.slice(0, 10)))].join(', '))})`, nm(se)) : ''}
-      ${gap.length ? sec('Days never sent', gap.map(esc).join('<br>')) : ''}
-      ${bo.length ? sec('Addresses that returned your last email', bo.map(b => `${esc(b.to)} — ${esc(b.why)} (${esc(b.at)})`).join('<br>')) : ''}</div>
-      <div class="actions" style="padding:12px 20px;border-top:1px solid var(--line);margin:0;flex-wrap:wrap"><button class="btn" data-pf="stop">Stop</button>${se.length ? `<button class="btn" data-pf="again">Make again, incl. the ${se.length} sent</button>` : ''}${fresh.length ? `<button class="btn pri" data-pf="new">Make ${fresh.length} new</button>` : ''}</div></div>`;
-    const end = v => { el.remove(); document.removeEventListener('keydown', key); done(v); }, key = e => { if (e.key === 'Escape') end(null); };
-    el.addEventListener('click', e => { const b = e.target.closest('[data-pf]'); if (b) end(b.dataset.pf === 'new' ? fresh : b.dataset.pf === 'again' ? [...fresh, ...se] : null); });
-    document.addEventListener('keydown', key); document.body.appendChild(el); (el.querySelector('.pri') || el.querySelector('button')).focus();
-  });
+  // no choice asked (user 15/12/2026: "hantar jer semua"): all are made, only a twin already in Drafts is not made twice; the rest is a note
+  const note = [dr.length && `${dr.length} already in Drafts (not made again)`, se.length && `${se.length} sent before — made again`, gap.length && `days never sent: ${gap.join(', ')}`, bo.length && `bounced before: ${bo.map(b => `${b.to} (${b.why})`).join(', ')}`].filter(Boolean);
+  if (note.length) toast(note.join(' · '), 'warn');
+  return list.filter(e => !dr.includes(e));
 }
 async function mlOpen(list) {
   if (mlEditFresh(list)) toast('An old edited wording (other dates / files) was dropped — the email uses the new wording', 'warn');
@@ -8684,7 +8674,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.20';
+const SE_VER = 'v1.21';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
