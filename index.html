@@ -7467,19 +7467,34 @@ function rcAuto(a, b) {
   const timed = dateA && dateB && KA[dateA].tm > 0.6 && KB[dateB].tm > 0.6;
   return { keyA: key ? key.keyA : '', keyB: key ? key.keyB : '', amtA, amtB, dateA, dateB, comp: dupB > 0.05 && !timed, tol: dupB > 0.05 && timed ? 120 : 0, abs: true, fall: true, lump: 'auto', off: 'auto', hits: key ? key.hits : 0, of: key ? key.of : 0 };
 }
+// one side can be 3–4 different Excel layouts (other columns, other names): every layout gets its own reference / amount / date,
+// judged against the other side's layouts; together their rows make the side's total
+const rcLaySig = t => t.head.join('|');
+function rcLays(sd) { const M = new Map(); sd.T.forEach(t => { const k = rcLaySig(t); if (!M.has(k)) M.set(k, { sig: k, T: [], cols: t.head.slice() }); M.get(k).T.push(t); }); return [...M.values()]; }
+function rcAutoAll(a, b) {
+  const LA = rcLays(a), LB = rcLays(b);
+  if (LA.length === 1 && LB.length === 1) return { ...rcAuto(a, b), lays: [] };
+  const pa = [], pb = []; let best = null;
+  LA.forEach((la, i) => LB.forEach((lb, j) => { const r = rcAuto(la, lb); if (!pa[i] || r.hits > pa[i].hits) pa[i] = r; if (!pb[j] || r.hits > pb[j].hits) pb[j] = r; if (!best || r.hits > best.hits) best = r; }));
+  const files = L => [...new Set(L.T.map(t => `${t.file} · ${t.sheet}`))];
+  const lays = [...LA.map((l, i) => ({ side: 'A', sig: l.sig, files: files(l), key: pa[i].keyA, amt: pa[i].amtA, date: pa[i].dateA })), ...LB.map((l, j) => ({ side: 'B', sig: l.sig, files: files(l), key: pb[j].keyB, amt: pb[j].amtB, date: pb[j].dateB }))];
+  return { ...best, lays };
+}
 const rcSig = (a, b) => a.cols.slice().sort().join('|') + '||' + b.cols.slice().sort().join('|');
 
 /* ---------- match ---------- */
 function rcMatch(a, b, m) {
   // a table without the reference column (pivot / summary sheets) is left out when matching by reference
-  const use = (t, side) => !m['key' + side] || t.head.includes(m['key' + side]);
-  const rowsOf = (s, side) => s.T.filter(t => use(t, side)).flatMap(t => { const ik = t.head.indexOf(m['key' + side]), ia = t.head.indexOf(m['amt' + side]), id = t.head.indexOf(m['date' + side]);
+  const lay = (t, side) => (m.lays || []).find(l => l.side === side && l.sig === rcLaySig(t)) || { key: m['key' + side], amt: m['amt' + side], date: m['date' + side] };
+  const keyed = side => !!m['key' + side] || (m.lays || []).some(l => l.side === side && l.key);
+  const use = (t, side) => !keyed(side) || (lay(t, side).key && t.head.includes(lay(t, side).key));
+  const rowsOf = (s, side) => s.T.filter(t => use(t, side)).flatMap(t => { const L = lay(t, side), ik = t.head.indexOf(L.key), ia = t.head.indexOf(L.amt), id = t.head.indexOf(L.date);
     const f = (RC[side].flt || '').trim().toUpperCase(), ok = r => !f || r.v.some(x => x != null && String(x instanceof Date ? '' : x).toUpperCase().includes(f));
     return t.rows.filter(ok).map(r => { let c = ia >= 0 ? rcCents(r.v[ia]) : null; if (c != null && m.abs) c = Math.abs(c);
       const k = ik >= 0 ? rcKey(r.v[ik]) : ''; return { t, r, k: k && m.comp ? k + '#' + c : k, ref: k, c: c || 0, d: id >= 0 ? rcDay(r.v[id]) : '', s: id >= 0 && m.tol ? rcTime(r.v[id]) : null }; }); });
   const A = rowsOf(a, 'A'), B = rowsOf(b, 'B'), idx = new Map();
   // one side is a daily lump (bank credit, payout) and there is no reference: compare day totals, B moved by its day offset
-  const lump = m.lump === true || (m.lump !== false && !m.keyA && !m.keyB && A.length && B.length && (A.length >= 5 * B.length || B.length >= 5 * A.length));
+  const lump = m.lump === true || (m.lump !== false && !keyed('A') && !keyed('B') && A.length && B.length && (A.length >= 5 * B.length || B.length >= 5 * A.length));
   if (lump) return rcLump(a, b, A, B, m);
   B.forEach(x => { if (!x.k) return; const L = idx.get(x.k); L ? L.push(x) : idx.set(x.k, [x]); });
   const mt = [], amt = [], cross = [];
@@ -7512,7 +7527,7 @@ function rcLump(a, b, A, B, m) {
 }
 function rcRun() {
   const a = rcSide('A'), b = rcSide('B'); RC.res = null; if (!a.T.length || !b.T.length) return;
-  const sig = rcSig(a, b); if (!RC.m || RC.m.sig !== sig) { const saved = RC.prof[sig]; RC.m = { ...(saved ? { ...rcAuto(a, b), ...saved, hits: undefined } : rcAuto(a, b)), sig }; if (saved) { RC.A.name = RC.A.name || saved.nameA; RC.B.name = RC.B.name || saved.nameB; RC.A.flt = RC.A.flt || saved.fltA || ''; RC.B.flt = RC.B.flt || saved.fltB || ''; } }
+  const sig = rcSig(a, b); if (!RC.m || RC.m.sig !== sig) { const saved = RC.prof[sig]; RC.m = { ...(saved ? { ...rcAutoAll(a, b), ...saved, hits: undefined } : rcAutoAll(a, b)), sig }; if (saved) { RC.A.name = RC.A.name || saved.nameA; RC.B.name = RC.B.name || saved.nameB; RC.A.flt = RC.A.flt || saved.fltA || ''; RC.B.flt = RC.B.flt || saved.fltB || ''; } }
   RC.res = rcMatch(a, b, RC.m);
   if (RC.m.keyA && !RC.m.tblSet) {
     RC.m.tblSet = 1; const rate = L => { const o = new Map(); L.forEach(x => { const q = o.get(x.t) || [0, 0]; q[0]++; if (x.u === 1) q[1]++; o.set(x.t, q); }); return o; };
@@ -7529,7 +7544,11 @@ async function rcExcel() {
   const R = RC.res, m = RC.m, nA = RC.A.name || 'A', nB = RC.B.name || 'B', wb = new ExcelJS.Workbook(), bold = { bold: true }, money = '#,##0.00;[Red]-#,##0.00';
   const sh = (name, head, rows, w) => { const ws = wb.addWorksheet(name.slice(0, 31)); ws.addRow(head).font = bold; rows.forEach(r => ws.addRow(r)); ws.views = [{ state: 'frozen', ySplit: 1 }]; ws.columns.forEach((c, i) => { c.width = (w && w[i]) || 16; }); head.forEach((h, i) => { if (/RM|AMAUN|BEZA/.test(h)) ws.getColumn(i + 1).numFmt = money; }); return ws; };
   sh('SUMMARY', ['TARIKH', `${nA} TXN`, `${nA} RM`, `${nB} TXN`, `${nB} RM`, `BEZA RM (${nB} - ${nA})`, 'TXN KURANG', 'RM KURANG', 'TXN LEBIH', 'RM LEBIH', 'STATUS'],
-    R.days.map(o => [o.d === '—' ? '—' : rcDmy(o.d), o.an, o.ac / 100, o.bn, o.bc / 100, (o.bc - o.ac) / 100, o.kn, o.kc / 100, o.ln, o.lc / 100, o.ac === o.bc && !o.kn && !o.ln ? 'TALLY' : 'BEZA']));
+    (() => { const L0 = R.days.map(o => [o.d === '—' ? '—' : rcDmy(o.d), o.an, o.ac / 100, o.bn, o.bc / 100, (o.bc - o.ac) / 100, o.kn, o.kc / 100, o.ln, o.lc / 100, o.ac === o.bc && !o.kn && !o.ln ? 'TALLY' : 'BEZA']);
+      const t = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => Math.round(L0.reduce((x, r) => x + r[i] * 100, 0)) / 100); t[0] = Math.round(t[0] / 100); t[2] = Math.round(t[2] / 100); t[5] = Math.round(t[5] / 100); t[7] = Math.round(t[7] / 100);
+      return [...L0, ['TOTAL', ...t, t[1] === t[3] ? 'SAME TOTAL' : 'BEZA']]; })());
+  { const pf = {}; [['A', R.A], ['B', R.B]].forEach(([sd, L0]) => L0.forEach(x => { const k = sd + '\u0000' + x.t.file + '\u0000' + x.t.sheet; const q = pf[k] = pf[k] || [0, 0]; q[0]++; q[1] += x.c; }));
+    sh('PER FAIL', ['SIDE', 'FAIL', 'SHEET', 'TXN', 'RM'], Object.entries(pf).map(([k, q]) => { const [sd, f, st] = k.split('\u0000'); return [sd === 'A' ? nA : nB, f, st, q[0], q[1] / 100]; }), [16, 50, 16, 10, 16]); }
   const full = (x) => { const t = x.t; return [t.file, t.sheet, x.r.r, ...t.head.map((h, i) => `${h}: ${x.r.v[i] instanceof Date ? x.r.v[i].toISOString().slice(0, 19).replace('T', ' ') : x.r.v[i] ?? ''}`)]; };
   sh(`KURANG (${nA} only)`, ['TARIKH', 'RUJUKAN', 'AMAUN RM', 'FAIL', 'SHEET', 'BARIS', 'BUTIRAN'], R.kur.map(x => [rcDmy(x.d), x.ref, x.c / 100, ...full(x).slice(0, 3), full(x).slice(3).join(' · ')]), [12, 26, 12, 34, 7, 7, 120]);
   sh(`LEBIH (${nB} only)`, ['TARIKH', 'RUJUKAN', 'AMAUN RM', 'FAIL', 'SHEET', 'BARIS', 'BUTIRAN'], R.leb.map(x => [rcDmy(x.d), x.ref, x.c / 100, ...full(x).slice(0, 3), full(x).slice(3).join(' · ')]), [12, 26, 12, 34, 7, 7, 120]);
@@ -7537,7 +7556,7 @@ async function rcExcel() {
   const ph = [`RUJUKAN`, `TARIKH ${nA}`, `AMAUN ${nA} RM`, `TARIKH ${nB}`, `AMAUN ${nB} RM`, 'BEZA RM', `FAIL ${nA}`, 'BARIS', `FAIL ${nB}`, 'BARIS'];
   sh('AMAUN BEZA', ph, pair(R.amt)); sh('CROSS-DATE', ph, pair(R.cross)); sh('PADAN TANPA RUJUKAN', ph, pair(R.fall));
   sh('RUJUKAN BERULANG', ['SIDE', 'RUJUKAN', 'TARIKH', 'AMAUN RM', 'FAIL', 'BARIS'], R.dup.map(([s, x]) => [s === 'A' ? nA : nB, x.ref, rcDmy(x.d), x.c / 100, x.t.file, x.r.r]));
-  sh('CARA PADAN', ['', nA, nB], [['Rujukan', m.keyA, m.keyB], ['Amaun', m.amtA, m.amtB], ['Tarikh', m.dateA, m.dateB], ['Rujukan + amaun', m.comp ? 'Ya' : 'Tidak', ''], ['Toleransi masa (saat)', +m.tol || 0, ''], ['Banding', R.lump ? `jumlah harian, tarikh ${nB} ${R.lump.off >= 0 ? '-' : '+'}${Math.abs(R.lump.off)} hari` : 'baris demi baris', ''], ['Amaun mutlak (+/-)', m.abs ? 'Ya' : 'Tidak', ''], ['Padan tarikh + amaun bila tiada rujukan', m.fall ? 'Ya' : 'Tidak', ''], ['Hanya baris mengandungi', RC.A.flt || '(semua)', RC.B.flt || '(semua)'], ['Fail', RC.A.files.map(f => f.name).join(' · '), RC.B.files.map(f => f.name).join(' · ')]], [36, 60, 60]);
+  sh('CARA PADAN', ['', nA, nB], [...((m.lays || []).length ? m.lays.map(l => [`${l.side === 'A' ? nA : nB}: ${l.files.join(' · ')}`.slice(0, 250), `rujukan ${l.key || '—'} · amaun ${l.amt || '—'}`, `tarikh ${l.date || '—'}`]) : [['Rujukan', m.keyA, m.keyB], ['Amaun', m.amtA, m.amtB], ['Tarikh', m.dateA, m.dateB]]), ['Rujukan + amaun', m.comp ? 'Ya' : 'Tidak', ''], ['Toleransi masa (saat)', +m.tol || 0, ''], ['Banding', R.lump ? `jumlah harian, tarikh ${nB} ${R.lump.off >= 0 ? '-' : '+'}${Math.abs(R.lump.off)} hari` : 'baris demi baris', ''], ['Amaun mutlak (+/-)', m.abs ? 'Ya' : 'Tidak', ''], ['Padan tarikh + amaun bila tiada rujukan', m.fall ? 'Ya' : 'Tidak', ''], ['Hanya baris mengandungi', RC.A.flt || '(semua)', RC.B.flt || '(semua)'], ['Fail', RC.A.files.map(f => f.name).join(' · '), RC.B.files.map(f => f.name).join(' · ')]], [36, 60, 60]);
   const ds = R.days.map(o => o.d).filter(d => d !== '—'), tag = ds.length ? `${ds[0].slice(2).replace(/-/g, '')}${ds.length > 1 ? '-' + ds[ds.length - 1].slice(2).replace(/-/g, '') : ''}` : '';
   saveBlob(`RECON ${nA} vs ${nB} ${tag}.xlsx`.replace(/[\\/:*?"<>|]/g, ' '), new Blob([await wb.xlsx.writeBuffer()]));
 }
@@ -7558,7 +7577,9 @@ EXT.render.R = function renderR() {
     const chk = (f, l) => `<label class="chk"><input type="checkbox" data-act="rcm" data-f="${f}" ${m[f] ? 'checked' : ''}> ${l}</label>`;
     h += `<section class="card"><h3>How to match <span class="pill">${RC.prof[m.sig] ? 'saved for this layout' : 'chosen by the engine'}</span></h3>
     ${m.hits ? `<p class="hint">Engine's choice: “${esc(m.keyA)}” ↔ “${esc(m.keyB)}” — ${m.hits.toLocaleString()} of ${m.of.toLocaleString()} ${m.of >= 30000 ? 'checked ' : ''}${esc(RC.A.name || 'A')} values also in ${esc(RC.B.name || 'B')}${m.tol ? ` · it repeats, so the nearest time within ${m.tol} s is matched` : m.comp ? ' · it repeats, so reference + amount together' : ''}.</p>` : m.keyA ? '' : '<p class="banner">No shared reference column found — matching by date + amount only. Pick the reference columns below if there is one.</p>'}
-    <table class="t dense"><tr><th></th><th>${nA}</th><th>${nB}</th></tr><tr><td>Reference</td><td>${sel('key', 'A')}</td><td>${sel('key', 'B')}</td></tr><tr><td>Amount</td><td>${sel('amt', 'A')}</td><td>${sel('amt', 'B')}</td></tr><tr><td>Date</td><td>${sel('date', 'A')}</td><td>${sel('date', 'B')}</td></tr></table>
+    ${(m.lays || []).length ? (() => { const sd = { A: rcLays(a), B: rcLays(b) }, cs = l => (sd[l.side].find(x => x.sig === l.sig) || { cols: [] }).cols, ls = (l, i, f) => `<select class="in" data-act="rcl" data-i="${i}" data-f="${f}"><option value="">— none —</option>${cs(l).map(c => `<option ${l[f] === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+      return `<p class="hint">${m.lays.filter(l => l.side === 'A').length} layout(s) on ${nA}, ${m.lays.filter(l => l.side === 'B').length} on ${nB} — each has its own columns; their rows are added together.</p><div class="scroll"><table class="t dense"><tr><th>Side</th><th>Files · sheets with this layout</th><th>Reference</th><th>Amount</th><th>Date</th></tr>${m.lays.map((l, i) => cs(l).length ? `<tr><td>${l.side === 'A' ? nA : nB}</td><td class="muted">${esc(l.files.slice(0, 4).join(' · '))}${l.files.length > 4 ? ` +${l.files.length - 4}` : ''}</td><td>${ls(l, i, 'key')}</td><td>${ls(l, i, 'amt')}</td><td>${ls(l, i, 'date')}</td></tr>` : '').join('')}</table></div>`; })() : `
+    <table class="t dense"><tr><th></th><th>${nA}</th><th>${nB}</th></tr><tr><td>Reference</td><td>${sel('key', 'A')}</td><td>${sel('key', 'B')}</td></tr><tr><td>Amount</td><td>${sel('amt', 'A')}</td><td>${sel('amt', 'B')}</td></tr><tr><td>Date</td><td>${sel('date', 'A')}</td><td>${sel('date', 'B')}</td></tr></table>`}
     <div class="row"><label class="fld">Compare<select class="in" data-act="rcm" data-f="lump"><option value="auto" ${m.lump === 'auto' ? 'selected' : ''}>auto</option><option value="false" ${m.lump === false || m.lump === 'false' ? 'selected' : ''}>row by row</option><option value="true" ${m.lump === true || m.lump === 'true' ? 'selected' : ''}>day totals (bank / payout lump sums)</option></select></label>
     <label class="fld">B date offset (days)<select class="in" data-act="rcm" data-f="off">${['auto', -3, -2, -1, 0, 1, 2, 3].map(v => `<option value="${v}" ${String(m.off) === String(v) ? 'selected' : ''}>${v === 'auto' ? 'auto' : (v > 0 ? '+' : '') + v}</option>`).join('')}</select></label></div>
     <div class="row"><label class="fld">Time tolerance (seconds, 0 = off)<input class="in" type="number" min="0" step="1" data-act="rcm" data-f="tol" value="${+m.tol || 0}" size="6"></label>${chk('comp', 'Reference + amount together (reference repeats, e.g. approval code)')}${chk('abs', 'Ignore +/- sign')}${chk('fall', 'Match the rest by date + amount')}</div>
@@ -7572,7 +7593,11 @@ EXT.render.R = function renderR() {
     ${R.skip.length ? `<p class="hint">Not used (no reference column — summary / pivot tables): ${esc(R.skip.join(' · '))}</p>` : ''}
     <div class="actions"><button class="btn pri" data-act="rcxl">⬇ Excel · RECON ${nA} vs ${nB}</button></div>
     <div class="scroll"><table class="t dense"><tr><th>Date</th><th class="r">${nA} txn</th><th class="r">${nA} RM</th><th class="r">${nB} txn</th><th class="r">${nB} RM</th><th class="r">Beza (${nB} − ${nA})</th><th class="r">Kurang</th><th class="r">RM</th><th class="r">Lebih</th><th class="r">RM</th><th>Status</th></tr>
+    ${(() => { const T0 = R.days.reduce((x, o) => { ['an', 'ac', 'bn', 'bc', 'kn', 'kc', 'ln', 'lc'].forEach(k => x[k] += o[k]); return x; }, { an: 0, ac: 0, bn: 0, bc: 0, kn: 0, kc: 0, ln: 0, lc: 0 });
+      return `<tr style="font-weight:700"><td>TOTAL</td><td class="r">${T0.an.toLocaleString()}</td><td class="r">${rcRM(T0.ac)}</td><td class="r">${T0.bn.toLocaleString()}</td><td class="r">${rcRM(T0.bc)}</td><td class="r ${T0.bc !== T0.ac ? 'bad' : ''}">${rcRM(T0.bc - T0.ac)}</td><td class="r">${T0.kn || ''}</td><td class="r">${T0.kn ? rcRM(T0.kc) : ''}</td><td class="r">${T0.ln || ''}</td><td class="r">${T0.ln ? rcRM(T0.lc) : ''}</td><td>${T0.ac === T0.bc ? '<span class="pill okp">SAME TOTAL</span>' : '<span class="pill warnp">BEZA</span>'}</td></tr>`; })()}
     ${R.days.map(o => `<tr><td>${o.d === '—' ? 'no date' : rcDmy(o.d)}</td><td class="r">${o.an}</td><td class="r">${rcRM(o.ac)}</td><td class="r">${o.bn}</td><td class="r">${rcRM(o.bc)}</td><td class="r ${o.bc !== o.ac ? 'bad' : ''}">${rcRM(o.bc - o.ac)}</td><td class="r">${o.kn || ''}</td><td class="r">${o.kn ? rcRM(o.kc) : ''}</td><td class="r">${o.ln || ''}</td><td class="r">${o.ln ? rcRM(o.lc) : ''}</td><td>${o.ac === o.bc && !o.kn && !o.ln ? '<span class="pill okp">TALLY</span>' : '<span class="pill warnp">BEZA</span>'}</td></tr>`).join('')}</table></div>`;
+    const pf = {}; [['A', R.A], ['B', R.B]].forEach(([sd, L0]) => L0.forEach(x => { const k = sd + '|' + x.t.file + ' · ' + x.t.sheet; const q = pf[k] = pf[k] || [0, 0]; q[0]++; q[1] += x.c; }));
+    h += `<details style="margin-top:8px"><summary><b>Per file</b> — rows and RM each file adds to its side</summary><table class="t dense"><tr><th>Side</th><th>File · sheet</th><th class="r">Rows</th><th class="r">RM</th></tr>${Object.entries(pf).map(([k, q]) => `<tr><td>${k[0] === 'A' ? nA : nB}</td><td>${esc(k.slice(2))}</td><td class="r">${q[0].toLocaleString()}</td><td class="r">${rcRM(q[1])}</td></tr>`).join('')}</table></details>`;
     const L = { KURANG: R.kur.map(x => ['', x]), LEBIH: R.leb.map(y => ['', y]), 'AMOUNT DIFFERS': R.amt, 'CROSS-DATE': R.cross, 'DATE + AMOUNT': R.fall, DUPLICATE: R.dup };
     h += `<div class="seg" style="flex-wrap:wrap;margin-top:10px">${Object.keys(L).map(k => `<button class="${RC.view === k ? 'on' : ''}" data-act="rcview" data-v="${k}">${k} <small>${L[k].length}</small></button>`).join('')}</div>`;
     const V = L[RC.view] || [], one = RC.view === 'KURANG' || RC.view === 'LEBIH' || RC.view === 'DUPLICATE';
@@ -7588,11 +7613,12 @@ EXT.render.R = function renderR() {
 };
 (function () {
   if (typeof document === 'undefined' || !document.addEventListener) return;
-  const keep = () => { const m = RC.m; if (!m) return; RC.prof[m.sig] = { nameA: RC.A.name, nameB: RC.B.name, fltA: RC.A.flt, fltB: RC.B.flt, keyA: m.keyA, keyB: m.keyB, amtA: m.amtA, amtB: m.amtB, dateA: m.dateA, dateB: m.dateB, comp: m.comp, tol: +m.tol || 0, abs: m.abs, fall: m.fall, lump: m.lump, off: m.off }; rcSave(); };
+  const keep = () => { const m = RC.m; if (!m) return; RC.prof[m.sig] = { nameA: RC.A.name, nameB: RC.B.name, fltA: RC.A.flt, fltB: RC.B.flt, keyA: m.keyA, keyB: m.keyB, amtA: m.amtA, amtB: m.amtB, dateA: m.dateA, dateB: m.dateB, comp: m.comp, tol: +m.tol || 0, abs: m.abs, fall: m.fall, lump: m.lump, off: m.off, lays: m.lays || [] }; rcSave(); };
   document.addEventListener('change', e => { const t = e.target.closest('[data-act]'); if (!t || S.tab !== 'R') return; const a = t.dataset.act;
     if (a === 'rcfile') { rcAdd(t.dataset.s, [...t.files]); t.value = ''; }
     else if (a === 'rctbl') { const tb = RC[t.dataset.s].files[+t.dataset.i].tables[+t.dataset.j]; tb.off = !t.checked; tb.autoOff = false; const old = RC.m; RC.m = null; rcRun(); if (RC.m) RC.m.tblSet = 1; if (old && RC.m && !RC.prof[RC.m.sig]) Object.assign(RC.m, { keyA: old.keyA, keyB: old.keyB, amtA: old.amtA, amtB: old.amtB, dateA: old.dateA, dateB: old.dateB, comp: old.comp, tol: old.tol }); rcRun(); renderAll(); }
     else if (a === 'rcflt') { RC[t.dataset.s].flt = t.value; keep(); rcRun(); renderAll(); }
+    else if (a === 'rcl') { RC.m.lays[+t.dataset.i][t.dataset.f] = t.value; keep(); rcRun(); renderAll(); }
     else if (a === 'rcname') { RC[t.dataset.s].name = t.value.trim(); keep(); renderAll(); }
     else if (a === 'rcm') { RC.m[t.dataset.f] = t.type === 'checkbox' ? t.checked : t.type === 'number' ? Math.max(0, +t.value || 0) : t.value === 'true' ? true : t.value === 'false' ? false : t.value; RC.m.hits = 0; keep(); rcRun(); renderAll(); } });
   document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (!t || S.tab !== 'R') return; const a = t.dataset.act;
@@ -9003,7 +9029,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.24';
+const SE_VER = 'v1.25';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
