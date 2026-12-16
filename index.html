@@ -4528,7 +4528,8 @@ async function cuXlsxFast(buf, onPct) {
   st.replace(/<numFmt\b[^>]*numFmtId="(\d+)"[^>]*formatCode="([^"]*)"/g, (m, id, code) => { fmts[id] = /[dmyhs]/i.test(unx(code).replace(/\[[^\]]*\]|"[^"]*"|\\./g, '')); });
   ((st.match(/<cellXfs\b[\s\S]*?<\/cellXfs>/) || [''])[0].match(/<xf\b[^>]*/g) || []).forEach(x => { const id = +((x.match(/numFmtId="(\d+)"/) || [])[1] || 0); isDate.push(id >= 14 && id <= 22 || id >= 45 && id <= 47 || !!fmts[id]); });
   const rels = {}; (await text('xl/_rels/workbook.xml.rels')).replace(/<Relationship\b[^>]*/g, r => { const id = (r.match(/\bId="([^"]+)"/) || [])[1], tg = (r.match(/\bTarget="([^"]+)"/) || [])[1]; if (id && tg) rels[id] = tg.replace(/^\/?(xl\/)?/, 'xl/'); });
-  const sheets = ((await text('xl/workbook.xml')).match(/<sheet\b[^>]*/g) || []).filter(s => !/state="(hidden|veryHidden)"/.test(s)).map(s => rels[(s.match(/r:id="([^"]+)"/) || [])[1]]).filter(n => ent[n]);
+  const sheetTags = ((await text('xl/workbook.xml')).match(/<sheet\b[^>]*/g) || []).filter(s => !/state="(hidden|veryHidden)"/.test(s)), sname = {};
+  const sheets = sheetTags.map(s => { const n = rels[(s.match(/r:id="([^"]+)"/) || [])[1]]; if (n) sname[n] = unx((s.match(/name="([^"]*)"/) || [])[1] || ''); return n; }).filter(n => ent[n]);
   const attr = (a, k) => { const i = a.indexOf(k); return i < 0 ? null : a.slice(i + k.length, a.indexOf('"', i + k.length)); };
   const col = ref => { let c = 0; for (let i = 0; i < ref.length; i++) { const k = ref.charCodeAt(i); if (k < 65) break; c = c * 26 + k - 64; } return c - 1; };
   const tables = [], total = sheets.reduce((s, n) => s + ent[n].us, 0); let done = 0, lastPct = -1;
@@ -4570,7 +4571,7 @@ async function cuXlsxFast(buf, onPct) {
     }
     eat(rest);
     const W = g.reduce((w, r) => Math.max(w, r.length), 0); g.forEach(r => { while (r.length < W) r.push(''); });
-    tables.push({ g });
+    tables.push({ g, name: sname[n] || '' });
   }
   return tables;
 }
@@ -7336,6 +7337,276 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
 }
 
 
+/* ===== ext: recon.js ===== */
+/* ====================== RECONCILE — any two listings (system vs payment / bank / settlement), any project ======================
+   Drop files on side A and side B (xlsx, csv, zip). Every table is found by its header row (title rows, repeated headers,
+   total rows are skipped). The engine judges by itself which columns to match on: the reference column pair with the most
+   values in common, then the amount and date columns that agree most often on those matched rows. Every choice can be
+   changed under "How to match" and is remembered for the same file layout (a project = A headers + B headers).
+   Result (as in your KTMB vs WAVEPAY TALLY files): daily tally · KURANG (in A, not in B) · LEBIH (in B, not in A) ·
+   amount differs · cross-date (same reference, another day) · duplicate references · matched without reference (date + amount).
+   UTC times ("…T16:19:40Z", WavPay) are turned into Malaysia time first, so 00:19 MYT sales are not counted on the day before. */
+TABS.push(['R', 'Reconcile', 'Any two listings · kurang · lebih · beza']);
+const RC = { A: { name: '', files: [], flt: '' }, B: { name: '', files: [], flt: '' }, prof: {}, m: null, view: 'KURANG', res: null, busy: false };
+DB.get('recon').then(v => { if (v && v.prof) RC.prof = v.prof; }).catch(() => {});
+const rcSave = () => DB.set('recon', { prof: RC.prof });
+
+/* ---------- values ---------- */
+const rcKey = v => { if (v == null || v === '' || v instanceof Date) return ''; let s = String(v).trim().toUpperCase().replace(/\s+/g, ''); if (/^[-–]+$/.test(s)) return ''; if (/^\d+$/.test(s)) s = s.replace(/^0+(?=\d)/, ''); return s; };
+function rcCents(v) {
+  if (typeof v === 'number') return isFinite(v) ? Math.round(v * 100) : null;
+  if (v == null || v instanceof Date) return null; let s = String(v).trim(); if (!s || /^[-–]+$/.test(s)) return null;
+  const neg = /^\(.*\)$/.test(s) || /-$/.test(s) || /^-/.test(s); s = s.replace(/^(RM|MYR)\s*/i, '').replace(/[(),\s]|-$|^-/g, '');
+  if (!/^\d+(\.\d+)?$/.test(s)) return null; return Math.round(+s * 100) * (neg ? -1 : 1);
+}
+const RC_MON = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+// → 'yyyy-mm-dd' (Malaysia day) or ''
+function rcDay(v) {
+  const iso = d => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  if (v instanceof Date) return isNaN(v) ? '' : iso(v);   // xlsx dates come as UTC wall-clock
+  if (typeof v === 'number') return v > 20000 && v < 80000 ? iso(new Date(Math.round((v - 25569) * 864e5))) : '';
+  const s = String(v || '').trim(); let m;
+  if ((m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?Z$/.exec(s))) return iso(new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4] + 8, +m[5])));   // UTC → MYT
+  if ((m = /^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/.exec(s))) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  if ((m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/.exec(s))) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if ((m = /^(\d{1,2})[\s-\/]([A-Za-z]{3})[A-Za-z]*[\s-\/,]+(\d{2,4})\b/.exec(s)) && RC_MON[m[2].toUpperCase()]) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${String(RC_MON[m[2].toUpperCase()]).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return '';
+}
+// → seconds on the Malaysia wall clock, or null when the value has no time of day (then no time tolerance)
+function rcTime(v) {
+  if (v instanceof Date) { if (isNaN(v)) return null; const t = v.getTime() / 1000; return t % 86400 ? t : null; }
+  if (typeof v === 'number') return v > 20000 && v < 80000 && v % 1 ? Math.round((v - 25569) * 86400) : null;
+  const s = String(v || '').trim(); let m;
+  if ((m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z?)$/.exec(s))) return Date.UTC(+m[1], m[2] - 1, +m[3], +m[4] + (m[7] ? 8 : 0), +m[5], +(m[6] || 0)) / 1000;
+  const hm = /(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M?)?\s*$/i.exec(s); if (!hm) return null; const d = rcDay(s); if (!d) return null;
+  let H = +hm[1] % (hm[4] ? 12 : 24); if (hm[4] && /^P/i.test(hm[4])) H += 12;
+  return Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10), H, +hm[2], +(hm[3] || 0)) / 1000;
+}
+const rcDmy = d => d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '';
+const rcRM = c => (c < 0 ? '-' : '') + (Math.abs(c) / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/* ---------- files → tables ---------- */
+// a table = the rows under a header row (≥ 3 labels, data under it); repeated headers, empty and TOTAL rows are skipped
+function rcTables(g, file) {
+  // a label has letters and is not an amount or a date ("506,864.53", "01/Dec/2026 MY (UTC+08:00)" in CSV are data)
+  const isLab = x => typeof x === 'string' && /[A-Za-z]/.test(x) && rcCents(x) == null && !rcDay(x);
+  const out = [], lab = r => (r || []).filter(isLab).length, filled = r => (r || []).filter(x => x !== '' && x != null).length;
+  let i = 0;
+  while (i < g.length) {
+    let h = -1; for (let r = i; r < Math.min(g.length, i + 40); r++) if (lab(g[r]) >= 3 && lab(g[r]) >= filled(g[r]) * 0.8 && g.slice(r + 1, r + 4).some(x => filled(x) >= 2 && lab(x) < filled(x))) { h = r; break; }
+    if (h < 0) break;
+    const head = g[h].map((x, c) => String(x == null || x === '' ? `Col ${c + 1}` : x).replace(/\s+/g, ' ').trim()), hs = head.join('|'), rows = [];
+    let r = h + 1;
+    for (; r < g.length; r++) { const row = g[r] || [], f = filled(row); if (!f) continue;
+      const rs = row.map(x => String(x == null ? '' : x).replace(/\s+/g, ' ').trim()).join('|'); if (rs === hs) continue;
+      if (lab(row) >= 3 && lab(row) >= f * 0.8 && f >= 3 && !rows.length) break;
+      if (lab(row) >= 3 && lab(row) === f && rows.length) break;                                   // a new block with its own header
+      const first = row.find(x => x !== '' && x != null); if (typeof first === 'string' && /^(grand\s*)?total\b|^jumlah\b|^sum of\b/i.test(first.trim())) continue;
+      if (f < 2) continue;
+      rows.push({ v: row, r: r + 1 }); }
+    if (rows.length) out.push({ file, head, rows });
+    i = Math.max(r, h + 1);
+  }
+  return out;
+}
+async function rcRead(f) {
+  const n = f.name, buf = await f.arrayBuffer();
+  if (/\.zip$/i.test(n)) { const z = await JSZip.loadAsync(buf), L = []; for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.|~\$)/.test(p) || !/\.(xlsx|xlsm|csv|txt)$/i.test(p)) continue; const b = await e.async('arraybuffer'); L.push(...await rcRead({ name: p.split('/').pop(), arrayBuffer: async () => b })); } return L; }
+  if (/\.(csv|txt|tsv)$/i.test(n)) return rcTables(parseCsv(new TextDecoder().decode(buf).replace(/^﻿/, '')).g, n).map((t, i) => ({ ...t, sheet: i + 1 }));
+  if (/\.(xlsx|xlsm)$/i.test(n)) return (await cuXlsxFast(buf)).flatMap((t, i) => rcTables(t.g, n).map(x => ({ ...x, sheet: t.name || i + 1 })));
+  throw new Error(/\.pdf$/i.test(n) ? 'PDF cannot be matched row by row — use the Excel / CSV export' : 'Only xlsx, csv or zip');
+}
+async function rcAdd(side, files) {
+  const S0 = RC[side], bad = [];
+  await busy('Reading files…', async () => { for (const f of files) { if (/^~\$|Thumbs\.db$/i.test(f.name)) continue; try { const T = await rcRead(f); if (!T.length) bad.push(f.name + ' (no table found)'); S0.files = S0.files.filter(x => x.name !== f.name); S0.files.push({ name: f.name, tables: T }); } catch (e) { bad.push(`${f.name} (${e.message})`); } await tick(); } });
+  if (!S0.name && S0.files.length) S0.name = rcGuessName(S0.files[0].name);
+  if (bad.length) toast('Not read: ' + bad.join(' · '), 'warn');
+  RC.m = null; rcRun(); renderAll();
+}
+const rcGuessName = n => (n.replace(/\.[^.]+$/, '').replace(/\d{4,}.*$/, '').replace(/[_\-]+/g, ' ').trim() || n).slice(0, 30).toUpperCase();
+
+/* ---------- one side as columns ---------- */
+function rcSide(side) {
+  const T = RC[side].files.flatMap(f => f.tables).filter(t => !t.off), cols = [];
+  T.forEach(t => t.head.forEach(h => { if (!cols.includes(h)) cols.push(h); }));
+  return { T, cols };
+}
+const rcColVals = (T, c, max) => { const out = []; for (const t of T) { const i = t.head.indexOf(c); if (i < 0) continue; for (const r of t.rows) { out.push(r.v[i]); if (max && out.length >= max) return out; } } return out; };
+
+/* ---------- the engine's own judgement: which columns ---------- */
+function rcAuto(a, b) {
+  const kind = (T, c) => { const v = rcColVals(T, c, 3000).filter(x => x !== '' && x != null); if (!v.length) return {};
+    const day = v.filter(x => rcDay(x)).length / v.length, num = v.filter(x => rcCents(x) != null).length / v.length, dec = v.filter(x => typeof x === 'number' ? x % 1 !== 0 : /\.\d\d$/.test(String(x))).length / v.length;
+    const nz = v.filter(x => rcCents(x)).length / v.length, tm = v.filter(x => rcTime(x) != null).length / v.length, keys = v.map(rcKey).filter(Boolean), uniq = new Set(keys).size / Math.max(1, keys.length), long = keys.filter(k => k.length >= 5).length / Math.max(1, keys.length);
+    return { day, num, dec, uniq, long, nz, tm, dn: new Set(v.map(x => x instanceof Date ? x.getTime() : String(x))).size, n: v.length }; };
+  const KA = Object.fromEntries(a.cols.map(c => [c, kind(a.T, c)])), KB = Object.fromEntries(b.cols.map(c => [c, kind(b.T, c)]));
+  const keyish = (K, c) => K[c].n && K[c].day < 0.5 && K[c].uniq > 0.02 && K[c].dec < 0.2 && !(K[c].num > 0.9 && K[c].long < 0.5);
+  const setB = {}; b.cols.filter(c => keyish(KB, c)).forEach(c => setB[c] = new Set(rcColVals(b.T, c).map(rcKey).filter(Boolean)));
+  let best = { hits: 0 };
+  // score = how many DIFFERENT values both sides share (a column of a few repeating words scores low, references and plates high)
+  a.cols.filter(c => keyish(KA, c)).forEach(ca => { const sa = rcColVals(a.T, ca, 30000).map(rcKey).filter(Boolean), da = new Set(sa);
+    Object.entries(setB).forEach(([cb, S]) => { let d = 0; for (const k of da) if (S.has(k)) d++; if (d > (best.d || 0)) { let h = 0; for (const k of sa) if (S.has(k)) h++; best = { d, hits: h, keyA: ca, keyB: cb, of: sa.length }; } }); });
+  const key = best.hits >= Math.min(5, Math.max(1, Math.round(best.of * 0.02))) ? best : null;
+  // amount / date: the pair that agrees most on rows matched by the key; otherwise by name
+  const pick = (re, isAmt) => {
+    const ok = (K, c) => (isAmt ? K[c].num > 0.8 && K[c].day < 0.5 && K[c].nz > 0.3 : K[c].day > 0.6) && (K[c].dn > 1 || K[c].n < 2);   // a column with one value on every row (statement header copied down) is not it
+    const ca = a.cols.filter(c => ok(KA, c)), cb = b.cols.filter(c => ok(KB, c));
+    const byName = L => L.slice().sort((x, y) => (re.test(y) ? 1 : 0) - (re.test(x) ? 1 : 0))[0] || '';
+    if (!key || !ca.length || !cb.length) return [byName(ca), byName(cb)];
+    const mapB = new Map(); for (const t of b.T) { const i = t.head.indexOf(key.keyB); if (i < 0) continue; for (const r of t.rows) { const k = rcKey(r.v[i]); if (k && !mapB.has(k)) mapB.set(k, { t, r }); if (mapB.size > 50000) break; } }
+    const pairs = []; for (const t of a.T) { const i = t.head.indexOf(key.keyA); if (i < 0) continue; for (const r of t.rows) { const x = mapB.get(rcKey(r.v[i])); if (x) pairs.push([{ t, r }, x]); if (pairs.length >= 3000) break; } if (pairs.length >= 3000) break; }
+    let top = { s: -1 };
+    ca.forEach(x => cb.forEach(y => { let s = 0; pairs.forEach(([p, q]) => { const u = p.r.v[p.t.head.indexOf(x)], w = q.r.v[q.t.head.indexOf(y)]; if (isAmt ? (rcCents(u) != null && Math.abs(rcCents(u)) === Math.abs(rcCents(w))) : (rcDay(u) && rcDay(u) === rcDay(w))) { s++; if (!isAmt) { const p = rcTime(u), q = rcTime(w); if (p != null && q != null && Math.abs(p - q) <= 120) s++; } } }); s += (re.test(x) ? 0.5 : 0) + (re.test(y) ? 0.5 : 0); if (s > top.s) top = { s, x, y }; }));
+    return [top.x || byName(ca), top.y || byName(cb)];
+  };
+  const [amtA, amtB] = pick(/amount|amt|total|credit|net|gross|price|rm|fare|payable/i, true), [dateA, dateB] = pick(/date|time|tarikh/i, false);
+  // a reference that repeats a lot (approval codes, batch no.) is only unique together with the amount
+  const dupB = key ? (() => { const L = rcColVals(b.T, key.keyB).map(rcKey).filter(Boolean); return 1 - new Set(L).size / Math.max(1, L.length); })() : 0;
+    // the reference repeats (plates, card numbers) and the dates carry a time → match the nearest time within 2 minutes;
+  // it repeats without a time (approval codes, batch numbers) → reference + amount together
+  const timed = dateA && dateB && KA[dateA].tm > 0.6 && KB[dateB].tm > 0.6;
+  return { keyA: key ? key.keyA : '', keyB: key ? key.keyB : '', amtA, amtB, dateA, dateB, comp: dupB > 0.05 && !timed, tol: dupB > 0.05 && timed ? 120 : 0, abs: true, fall: true, lump: 'auto', off: 'auto', hits: key ? key.hits : 0, of: key ? key.of : 0 };
+}
+const rcSig = (a, b) => a.cols.slice().sort().join('|') + '||' + b.cols.slice().sort().join('|');
+
+/* ---------- match ---------- */
+function rcMatch(a, b, m) {
+  // a table without the reference column (pivot / summary sheets) is left out when matching by reference
+  const use = (t, side) => !m['key' + side] || t.head.includes(m['key' + side]);
+  const rowsOf = (s, side) => s.T.filter(t => use(t, side)).flatMap(t => { const ik = t.head.indexOf(m['key' + side]), ia = t.head.indexOf(m['amt' + side]), id = t.head.indexOf(m['date' + side]);
+    const f = (RC[side].flt || '').trim().toUpperCase(), ok = r => !f || r.v.some(x => x != null && String(x instanceof Date ? '' : x).toUpperCase().includes(f));
+    return t.rows.filter(ok).map(r => { let c = ia >= 0 ? rcCents(r.v[ia]) : null; if (c != null && m.abs) c = Math.abs(c);
+      const k = ik >= 0 ? rcKey(r.v[ik]) : ''; return { t, r, k: k && m.comp ? k + '#' + c : k, ref: k, c: c || 0, d: id >= 0 ? rcDay(r.v[id]) : '', s: id >= 0 && m.tol ? rcTime(r.v[id]) : null }; }); });
+  const A = rowsOf(a, 'A'), B = rowsOf(b, 'B'), idx = new Map();
+  // one side is a daily lump (bank credit, payout) and there is no reference: compare day totals, B moved by its day offset
+  const lump = m.lump === true || (m.lump !== false && !m.keyA && !m.keyB && A.length && B.length && (A.length >= 5 * B.length || B.length >= 5 * A.length));
+  if (lump) return rcLump(a, b, A, B, m);
+  B.forEach(x => { if (!x.k) return; const L = idx.get(x.k); L ? L.push(x) : idx.set(x.k, [x]); });
+  const mt = [], amt = [], cross = [];
+  const tol = +m.tol || 0;
+  // same reference: the nearest time within the tolerance, else the same day, else the first one left
+  const near = (x, L) => { let best = null, bd = Infinity; for (const z of L) { if (z.u) continue;
+    if (tol) { if (x.s == null || z.s == null) continue; const dd = Math.abs(z.s - x.s); if (dd <= tol && dd < bd) { bd = dd; best = z; } }
+    else { const dd = z.d === x.d ? 0 : 1; if (dd < bd) { bd = dd; best = z; if (!dd) break; } } } return best; };
+  A.forEach(x => { if (!x.k) return; const L = idx.get(x.k); const y = L && near(x, L); if (!y) return; y.u = x.u = 1; mt.push([x, y]); if (x.c !== y.c) amt.push([x, y]); if (x.d && y.d && x.d !== y.d) cross.push([x, y]); });
+  let fall = [];
+  if (m.fall) { const pool = new Map(); B.filter(y => !y.u).forEach(y => { const k = y.d + '|' + y.c; const L = pool.get(k); L ? L.push(y) : pool.set(k, [y]); });
+    A.filter(x => !x.u).forEach(x => { const L = pool.get(x.d + '|' + x.c), y = L && L.find(z => !z.u); if (y && x.c) { x.u = y.u = 2; fall.push([x, y]); } }); }
+  const dk = x => tol ? x.k + '@' + x.s : x.k, cnt = L => L.reduce((o, x) => { if (x.k) o[dk(x)] = (o[dk(x)] || 0) + 1; return o; }, {}), ca = cnt(A), cb = cnt(B), dup = [...A.filter(x => x.k && ca[dk(x)] > 1).map(x => ['A', x]), ...B.filter(x => x.k && cb[dk(x)] > 1).map(x => ['B', x])];
+  const kur = A.filter(x => !x.u), leb = B.filter(x => !x.u);
+  const days = {}, D = d => days[d || '—'] = days[d || '—'] || { d: d || '—', an: 0, ac: 0, bn: 0, bc: 0, kn: 0, kc: 0, ln: 0, lc: 0 };
+  A.forEach(x => { const o = D(x.d); o.an++; o.ac += x.c; }); B.forEach(y => { const o = D(y.d); o.bn++; o.bc += y.c; });
+  kur.forEach(x => { const o = D(x.d); o.kn++; o.kc += x.c; }); leb.forEach(y => { const o = D(y.d); o.ln++; o.lc += y.c; });
+  const skip = [...a.T.filter(t => !use(t, 'A')).map(t => `${t.file} (sheet ${t.sheet}, ${t.rows.length} rows)`), ...b.T.filter(t => !use(t, 'B')).map(t => `${t.file} (sheet ${t.sheet}, ${t.rows.length} rows)`)];
+  return { skip, A, B, mt, amt, cross, fall, dup, kur, leb, days: Object.values(days).sort((p, q) => p.d < q.d ? -1 : 1) };
+}
+const rcShift = (d, n) => { if (!d || !n) return d; const t = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)); return t.toISOString().slice(0, 10); };
+function rcLump(a, b, A, B, m) {
+  const tot = (L, n) => L.reduce((o, x) => { const d = rcShift(x.d, n); if (d) o[d] = (o[d] || 0) + x.c; return o; }, {});
+  const TA = tot(A, 0), fit = n => { const TB = tot(B, -n); return Object.keys(TB).filter(d => TA[d] === TB[d]).length * 1e9 - Object.keys(TB).reduce((x, d) => x + Math.abs((TA[d] || 0) - TB[d]), 0); };
+  const off = m.off === 'auto' || m.off == null ? [0, 1, -1, 2, -2, 3, -3].reduce((p, n) => fit(n) > fit(p) ? n : p, 0) : +m.off || 0;
+  const days = {}, D = d => days[d || '—'] = days[d || '—'] || { d: d || '—', an: 0, ac: 0, bn: 0, bc: 0, kn: 0, kc: 0, ln: 0, lc: 0 };
+  A.forEach(x => { const o = D(x.d); o.an++; o.ac += x.c; }); B.forEach(y => { const o = D(rcShift(y.d, -off)); o.bn++; o.bc += y.c; });
+  Object.values(days).forEach(o => { const df = o.bc - o.ac; if (df < 0) { o.kn = 1; o.kc = -df; } else if (df > 0) { o.ln = 1; o.lc = df; } });
+  return { lump: { off }, skip: [], A, B, mt: [], amt: [], cross: [], fall: [], dup: [], kur: [], leb: [], days: Object.values(days).sort((p, q) => p.d < q.d ? -1 : 1) };
+}
+function rcRun() {
+  const a = rcSide('A'), b = rcSide('B'); RC.res = null; if (!a.T.length || !b.T.length) return;
+  const sig = rcSig(a, b); if (!RC.m || RC.m.sig !== sig) { const saved = RC.prof[sig]; RC.m = { ...(saved ? { ...rcAuto(a, b), ...saved, hits: undefined } : rcAuto(a, b)), sig }; if (saved) { RC.A.name = RC.A.name || saved.nameA; RC.B.name = RC.B.name || saved.nameB; RC.A.flt = RC.A.flt || saved.fltA || ''; RC.B.flt = RC.B.flt || saved.fltB || ''; } }
+  RC.res = rcMatch(a, b, RC.m);
+  if (RC.m.keyA && !RC.m.tblSet) {
+    RC.m.tblSet = 1; const rate = L => { const o = new Map(); L.forEach(x => { const q = o.get(x.t) || [0, 0]; q[0]++; if (x.u === 1) q[1]++; o.set(x.t, q); }); return o; };
+    let off = 0; [[RC.res.A, 'A'], [RC.res.B, 'B']].forEach(([L, sd]) => { const R0 = rate(L), best = Math.max(0, ...[...R0.values()].map(q => q[1] / q[0]));
+      // only a sheet with ANOTHER layout (columns) than the sheets that match well — daily files of the same report are never left out
+      const good = new Set([...R0].filter(([t, q]) => q[1] / q[0] > 0.5).map(([t]) => t.head.join('|')));
+      if (R0.size > 1 && best > 0.5) R0.forEach((q, t) => { if (q[1] / q[0] < 0.05 && !good.has(t.head.join('|'))) { t.off = t.autoOff = true; off++; } }); });
+    if (off) { RC.m.auto = (RC.m.auto || 0) + off; const keep = RC.m; RC.m = { ...keep, sig: rcSig(rcSide('A'), rcSide('B')) }; RC.res = rcMatch(rcSide('A'), rcSide('B'), RC.m); }
+  }
+}
+
+/* ---------- Excel ---------- */
+async function rcExcel() {
+  const R = RC.res, m = RC.m, nA = RC.A.name || 'A', nB = RC.B.name || 'B', wb = new ExcelJS.Workbook(), bold = { bold: true }, money = '#,##0.00;[Red]-#,##0.00';
+  const sh = (name, head, rows, w) => { const ws = wb.addWorksheet(name.slice(0, 31)); ws.addRow(head).font = bold; rows.forEach(r => ws.addRow(r)); ws.views = [{ state: 'frozen', ySplit: 1 }]; ws.columns.forEach((c, i) => { c.width = (w && w[i]) || 16; }); head.forEach((h, i) => { if (/RM|AMAUN|BEZA/.test(h)) ws.getColumn(i + 1).numFmt = money; }); return ws; };
+  sh('SUMMARY', ['TARIKH', `${nA} TXN`, `${nA} RM`, `${nB} TXN`, `${nB} RM`, `BEZA RM (${nB} - ${nA})`, 'TXN KURANG', 'RM KURANG', 'TXN LEBIH', 'RM LEBIH', 'STATUS'],
+    R.days.map(o => [o.d === '—' ? '—' : rcDmy(o.d), o.an, o.ac / 100, o.bn, o.bc / 100, (o.bc - o.ac) / 100, o.kn, o.kc / 100, o.ln, o.lc / 100, o.ac === o.bc && !o.kn && !o.ln ? 'TALLY' : 'BEZA']));
+  const full = (x) => { const t = x.t; return [t.file, t.sheet, x.r.r, ...t.head.map((h, i) => `${h}: ${x.r.v[i] instanceof Date ? x.r.v[i].toISOString().slice(0, 19).replace('T', ' ') : x.r.v[i] ?? ''}`)]; };
+  sh(`KURANG (${nA} only)`, ['TARIKH', 'RUJUKAN', 'AMAUN RM', 'FAIL', 'SHEET', 'BARIS', 'BUTIRAN'], R.kur.map(x => [rcDmy(x.d), x.ref, x.c / 100, ...full(x).slice(0, 3), full(x).slice(3).join(' · ')]), [12, 26, 12, 34, 7, 7, 120]);
+  sh(`LEBIH (${nB} only)`, ['TARIKH', 'RUJUKAN', 'AMAUN RM', 'FAIL', 'SHEET', 'BARIS', 'BUTIRAN'], R.leb.map(x => [rcDmy(x.d), x.ref, x.c / 100, ...full(x).slice(0, 3), full(x).slice(3).join(' · ')]), [12, 26, 12, 34, 7, 7, 120]);
+  const pair = L => L.map(([x, y]) => [x.ref, rcDmy(x.d), x.c / 100, rcDmy(y.d), y.c / 100, (y.c - x.c) / 100, x.t.file, x.r.r, y.t.file, y.r.r]);
+  const ph = [`RUJUKAN`, `TARIKH ${nA}`, `AMAUN ${nA} RM`, `TARIKH ${nB}`, `AMAUN ${nB} RM`, 'BEZA RM', `FAIL ${nA}`, 'BARIS', `FAIL ${nB}`, 'BARIS'];
+  sh('AMAUN BEZA', ph, pair(R.amt)); sh('CROSS-DATE', ph, pair(R.cross)); sh('PADAN TANPA RUJUKAN', ph, pair(R.fall));
+  sh('RUJUKAN BERULANG', ['SIDE', 'RUJUKAN', 'TARIKH', 'AMAUN RM', 'FAIL', 'BARIS'], R.dup.map(([s, x]) => [s === 'A' ? nA : nB, x.ref, rcDmy(x.d), x.c / 100, x.t.file, x.r.r]));
+  sh('CARA PADAN', ['', nA, nB], [['Rujukan', m.keyA, m.keyB], ['Amaun', m.amtA, m.amtB], ['Tarikh', m.dateA, m.dateB], ['Rujukan + amaun', m.comp ? 'Ya' : 'Tidak', ''], ['Toleransi masa (saat)', +m.tol || 0, ''], ['Banding', R.lump ? `jumlah harian, tarikh ${nB} ${R.lump.off >= 0 ? '-' : '+'}${Math.abs(R.lump.off)} hari` : 'baris demi baris', ''], ['Amaun mutlak (+/-)', m.abs ? 'Ya' : 'Tidak', ''], ['Padan tarikh + amaun bila tiada rujukan', m.fall ? 'Ya' : 'Tidak', ''], ['Hanya baris mengandungi', RC.A.flt || '(semua)', RC.B.flt || '(semua)'], ['Fail', RC.A.files.map(f => f.name).join(' · '), RC.B.files.map(f => f.name).join(' · ')]], [36, 60, 60]);
+  const ds = R.days.map(o => o.d).filter(d => d !== '—'), tag = ds.length ? `${ds[0].slice(2).replace(/-/g, '')}${ds.length > 1 ? '-' + ds[ds.length - 1].slice(2).replace(/-/g, '') : ''}` : '';
+  saveBlob(`RECON ${nA} vs ${nB} ${tag}.xlsx`.replace(/[\\/:*?"<>|]/g, ' '), new Blob([await wb.xlsx.writeBuffer()]));
+}
+
+/* ---------- screen ---------- */
+EXT.render.R = function renderR() {
+  const a = rcSide('A'), b = rcSide('B'), R = RC.res, m = RC.m, nA = esc(RC.A.name || 'A'), nB = esc(RC.B.name || 'B');
+  const zone = s => { const S0 = RC[s], sd = s === 'A' ? a : b; return `<div class="card rcz" data-rcside="${s}" style="flex:1;min-width:300px"><h3>${s === 'A' ? 'A · listing / system' : 'B · payment / bank / settlement'}</h3>
+    <label class="fld">Name<input class="in" data-act="rcname" data-s="${s}" value="${esc(S0.name)}" placeholder="${s === 'A' ? 'e.g. KTMB' : 'e.g. WAVPAY'}"></label>
+    <label class="fld">Only rows containing <small class="muted">(any column, e.g. WAVPAY on a bank statement — empty = all rows)</small><input class="in" data-act="rcflt" data-s="${s}" value="${esc(S0.flt || '')}"></label>
+    <div class="row"><label class="btn">Choose files<input type="file" multiple hidden data-act="rcfile" data-s="${s}" accept=".xlsx,.xlsm,.csv,.txt,.zip"></label><span class="muted">or drop here · xlsx · csv · zip</span>${S0.files.length ? `<button class="btn sm" data-act="rcclr" data-s="${s}">Clear</button>` : ''}</div>
+    ${S0.files.length ? `<table class="t dense"><tr><th>File · sheet (untick to leave out)</th><th class="r">Rows</th><th></th></tr>${S0.files.map((f, i) => `<tr><td><b>${esc(f.name)}</b></td><td class="r">${f.tables.reduce((x, t) => x + t.rows.length, 0).toLocaleString()}</td><td><button class="x" data-act="rcdel" data-s="${s}" data-i="${i}">×</button></td></tr>${f.tables.length > 1 || f.tables.some(t => t.off) ? f.tables.map((t, j) => `<tr><td style="padding-left:18px"><label class="chk"><input type="checkbox" data-act="rctbl" data-s="${s}" data-i="${i}" data-j="${j}" ${t.off ? '' : 'checked'}> ${esc(String(t.sheet))} <small class="muted">${esc(t.head.slice(0, 4).join(' · '))}</small></label></td><td class="r">${t.rows.length.toLocaleString()}</td><td></td></tr>`).join('') : ''}`).join('')}</table>
+    <p class="hint">${sd.T.reduce((x, t) => x + t.rows.length, 0).toLocaleString()} rows · ${sd.cols.length} columns</p>` : ''}</div>`; };
+  let h = `<section class="card"><h3>Reconcile any two listings</h3><p class="hint">Put the listing you expect on <b>A</b> (system sales, transaction listing) and what arrived on <b>B</b> (payment gateway, bank, settlement report). The engine finds the reference column the two share, then lists what is short (KURANG), extra (LEBIH), a different amount, or on another day. Same layout next time = same settings.</p></section>
+  <div class="row" style="align-items:stretch;gap:12px">${zone('A')}${zone('B')}</div>`;
+  if (m && R) {
+    const sel = (f, s) => { const sd = s === 'A' ? a : b; return `<select class="in" data-act="rcm" data-f="${f}${s}"><option value="">— none —</option>${sd.cols.map(c => `<option ${m[f + s] === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`; };
+    const chk = (f, l) => `<label class="chk"><input type="checkbox" data-act="rcm" data-f="${f}" ${m[f] ? 'checked' : ''}> ${l}</label>`;
+    h += `<section class="card"><h3>How to match <span class="pill">${RC.prof[m.sig] ? 'saved for this layout' : 'chosen by the engine'}</span></h3>
+    ${m.hits ? `<p class="hint">Engine's choice: “${esc(m.keyA)}” ↔ “${esc(m.keyB)}” — ${m.hits.toLocaleString()} of ${m.of.toLocaleString()} ${m.of >= 30000 ? 'checked ' : ''}${esc(RC.A.name || 'A')} values also in ${esc(RC.B.name || 'B')}${m.tol ? ` · it repeats, so the nearest time within ${m.tol} s is matched` : m.comp ? ' · it repeats, so reference + amount together' : ''}.</p>` : m.keyA ? '' : '<p class="banner">No shared reference column found — matching by date + amount only. Pick the reference columns below if there is one.</p>'}
+    <table class="t dense"><tr><th></th><th>${nA}</th><th>${nB}</th></tr><tr><td>Reference</td><td>${sel('key', 'A')}</td><td>${sel('key', 'B')}</td></tr><tr><td>Amount</td><td>${sel('amt', 'A')}</td><td>${sel('amt', 'B')}</td></tr><tr><td>Date</td><td>${sel('date', 'A')}</td><td>${sel('date', 'B')}</td></tr></table>
+    <div class="row"><label class="fld">Compare<select class="in" data-act="rcm" data-f="lump"><option value="auto" ${m.lump === 'auto' ? 'selected' : ''}>auto</option><option value="false" ${m.lump === false || m.lump === 'false' ? 'selected' : ''}>row by row</option><option value="true" ${m.lump === true || m.lump === 'true' ? 'selected' : ''}>day totals (bank / payout lump sums)</option></select></label>
+    <label class="fld">B date offset (days)<select class="in" data-act="rcm" data-f="off">${['auto', -3, -2, -1, 0, 1, 2, 3].map(v => `<option value="${v}" ${String(m.off) === String(v) ? 'selected' : ''}>${v === 'auto' ? 'auto' : (v > 0 ? '+' : '') + v}</option>`).join('')}</select></label></div>
+    <div class="row"><label class="fld">Time tolerance (seconds, 0 = off)<input class="in" type="number" min="0" step="1" data-act="rcm" data-f="tol" value="${+m.tol || 0}" size="6"></label>${chk('comp', 'Reference + amount together (reference repeats, e.g. approval code)')}${chk('abs', 'Ignore +/- sign')}${chk('fall', 'Match the rest by date + amount')}</div>
+    <div class="row"><button class="btn" data-act="rcauto">Let the engine choose again</button></div></section>`;
+    const st = (l, n, c, cls) => `<div class="stat ${cls || ''}"><small>${l}</small><b>${n.toLocaleString()}</b><span>RM ${rcRM(c)}</span></div>`, sum = L => L.reduce((x, y) => x + y.c, 0), sp = L => L.reduce((x, [p, q]) => x + q.c - p.c, 0);
+    h += `<section class="card"><h3>Result <span class="pill">${nA} ${R.A.length.toLocaleString()} · ${nB} ${R.B.length.toLocaleString()} rows</span></h3>
+    <div class="stats">${st(nA, R.A.length, sum(R.A))}${st(nB, R.B.length, sum(R.B))}${st('Matched', R.mt.length, sum(R.mt.map(p => p[0])))}${st(`KURANG · in ${nA} not in ${nB}`, R.kur.length, sum(R.kur), R.kur.length ? 'bad' : 'ok')}${st(`LEBIH · in ${nB} not in ${nA}`, R.leb.length, sum(R.leb), R.leb.length ? 'bad' : 'ok')}${st('Amount differs', R.amt.length, sp(R.amt), R.amt.length ? 'bad' : '')}${st('Cross-date', R.cross.length, sum(R.cross.map(p => p[0])))}${st('Matched by date + amount', R.fall.length, sum(R.fall.map(p => p[0])))}</div>
+    ${R.lump ? `<p class="banner">Day totals compared (no shared reference, ${esc(RC.B.name || 'B')} has one row per day). ${esc(RC.B.name || 'B')} dates moved ${R.lump.off > 0 ? '−' + R.lump.off : R.lump.off < 0 ? '+' + -R.lump.off : 'by 0'} day${Math.abs(R.lump.off) === 1 ? '' : 's'} to the sales day${String(m.off) === 'auto' ? ' (found by the engine)' : ''}. Kurang / Lebih = the day's difference.</p>` : ''}
+    ${!R.lump && R.mt.length < Math.min(R.A.length, R.B.length) * 0.5 ? `<p class="banner">Only ${R.mt.length.toLocaleString()} of ${Math.min(R.A.length, R.B.length).toLocaleString()} rows matched — check that these two listings belong together and the columns under “How to match”.</p>` : ''}
+    ${rcSide('A').T.length + rcSide('B').T.length < RC.A.files.concat(RC.B.files).reduce((x, f) => x + f.tables.length, 0) && RC.A.files.concat(RC.B.files).some(f => f.tables.some(t => t.autoOff)) ? `<p class="hint">Left out by the engine (hardly any of their rows match): ${esc(RC.A.files.concat(RC.B.files).flatMap(f => f.tables.filter(t => t.autoOff).map(t => `${f.name} · ${t.sheet}`)).join(' · '))} — tick them above to put them back.</p>` : ''}
+    ${R.skip.length ? `<p class="hint">Not used (no reference column — summary / pivot tables): ${esc(R.skip.join(' · '))}</p>` : ''}
+    <div class="actions"><button class="btn pri" data-act="rcxl">⬇ Excel · RECON ${nA} vs ${nB}</button></div>
+    <div class="scroll"><table class="t dense"><tr><th>Date</th><th class="r">${nA} txn</th><th class="r">${nA} RM</th><th class="r">${nB} txn</th><th class="r">${nB} RM</th><th class="r">Beza (${nB} − ${nA})</th><th class="r">Kurang</th><th class="r">RM</th><th class="r">Lebih</th><th class="r">RM</th><th>Status</th></tr>
+    ${R.days.map(o => `<tr><td>${o.d === '—' ? 'no date' : rcDmy(o.d)}</td><td class="r">${o.an}</td><td class="r">${rcRM(o.ac)}</td><td class="r">${o.bn}</td><td class="r">${rcRM(o.bc)}</td><td class="r ${o.bc !== o.ac ? 'bad' : ''}">${rcRM(o.bc - o.ac)}</td><td class="r">${o.kn || ''}</td><td class="r">${o.kn ? rcRM(o.kc) : ''}</td><td class="r">${o.ln || ''}</td><td class="r">${o.ln ? rcRM(o.lc) : ''}</td><td>${o.ac === o.bc && !o.kn && !o.ln ? '<span class="pill okp">TALLY</span>' : '<span class="pill warnp">BEZA</span>'}</td></tr>`).join('')}</table></div>`;
+    const L = { KURANG: R.kur.map(x => ['', x]), LEBIH: R.leb.map(y => ['', y]), 'AMOUNT DIFFERS': R.amt, 'CROSS-DATE': R.cross, 'DATE + AMOUNT': R.fall, DUPLICATE: R.dup };
+    h += `<div class="seg" style="flex-wrap:wrap;margin-top:10px">${Object.keys(L).map(k => `<button class="${RC.view === k ? 'on' : ''}" data-act="rcview" data-v="${k}">${k} <small>${L[k].length}</small></button>`).join('')}</div>`;
+    const V = L[RC.view] || [], one = RC.view === 'KURANG' || RC.view === 'LEBIH' || RC.view === 'DUPLICATE';
+    const det = x => esc(x.t.head.map((hh, i) => x.r.v[i] == null || x.r.v[i] === '' ? '' : `${hh}: ${x.r.v[i] instanceof Date ? x.r.v[i].toISOString().slice(0, 16).replace('T', ' ') : x.r.v[i]}`).filter(Boolean).join(' · ')).slice(0, 400);
+    h += `<div class="scroll tall"><table class="t dense">${one ? `<tr>${RC.view === 'DUPLICATE' ? '<th>Side</th>' : ''}<th>Date</th><th>Reference</th><th class="r">RM</th><th>File · row</th><th>Details</th></tr>${V.slice(0, 300).map(([s, x]) => `<tr>${RC.view === 'DUPLICATE' ? `<td>${s === 'A' ? nA : nB}</td>` : ''}<td>${rcDmy(x.d)}</td><td>${esc(x.ref)}</td><td class="r">${rcRM(x.c)}</td><td>${esc(x.t.file)} · ${x.r.r}</td><td class="muted">${det(x)}</td></tr>`).join('')}`
+      : `<tr><th>Reference</th><th>${nA} date</th><th class="r">${nA} RM</th><th>${nB} date</th><th class="r">${nB} RM</th><th class="r">Beza</th></tr>${V.slice(0, 300).map(([x, y]) => `<tr><td>${esc(x.ref || y.ref)}</td><td>${rcDmy(x.d)}</td><td class="r">${rcRM(x.c)}</td><td>${rcDmy(y.d)}</td><td class="r">${rcRM(y.c)}</td><td class="r">${rcRM(y.c - x.c)}</td></tr>`).join('')}`}</table></div>${V.length > 300 ? `<p class="hint">First 300 of ${V.length.toLocaleString()} — all are in the Excel.</p>` : ''}</section>`;
+  } else if (a.T.length || b.T.length) h += `<p class="banner">Add files on ${a.T.length ? 'B' : 'A'} too.</p>`;
+  const saved = Object.entries(RC.prof);
+  if (saved.length) h += `<section class="card"><h3>Saved layouts <span class="pill">${saved.length}</span></h3><p class="hint">Settings remembered per file layout. Delete one to let the engine choose again.</p><table class="t dense">${saved.map(([k, p]) => `<tr><td><b>${esc(p.nameA || 'A')}</b> vs <b>${esc(p.nameB || 'B')}</b></td><td class="muted">${esc(p.keyA || '—')} ↔ ${esc(p.keyB || '—')} · ${esc(p.amtA || '—')} ↔ ${esc(p.amtB || '—')}</td><td><button class="x" data-act="rcprofdel" data-k="${esc(k)}">×</button></td></tr>`).join('')}</table></section>`;
+  panel().innerHTML = h;
+  panel().querySelectorAll('.rcz').forEach(z => { z.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); z.classList.add('over'); }); z.addEventListener('dragleave', () => z.classList.remove('over'));
+    z.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); z.classList.remove('over'); rcAdd(z.dataset.rcside, [...e.dataTransfer.files]); }); });
+};
+(function () {
+  if (typeof document === 'undefined' || !document.addEventListener) return;
+  const keep = () => { const m = RC.m; if (!m) return; RC.prof[m.sig] = { nameA: RC.A.name, nameB: RC.B.name, fltA: RC.A.flt, fltB: RC.B.flt, keyA: m.keyA, keyB: m.keyB, amtA: m.amtA, amtB: m.amtB, dateA: m.dateA, dateB: m.dateB, comp: m.comp, tol: +m.tol || 0, abs: m.abs, fall: m.fall, lump: m.lump, off: m.off }; rcSave(); };
+  document.addEventListener('change', e => { const t = e.target.closest('[data-act]'); if (!t || S.tab !== 'R') return; const a = t.dataset.act;
+    if (a === 'rcfile') { rcAdd(t.dataset.s, [...t.files]); t.value = ''; }
+    else if (a === 'rctbl') { const tb = RC[t.dataset.s].files[+t.dataset.i].tables[+t.dataset.j]; tb.off = !t.checked; tb.autoOff = false; const old = RC.m; RC.m = null; rcRun(); if (RC.m) RC.m.tblSet = 1; if (old && RC.m && !RC.prof[RC.m.sig]) Object.assign(RC.m, { keyA: old.keyA, keyB: old.keyB, amtA: old.amtA, amtB: old.amtB, dateA: old.dateA, dateB: old.dateB, comp: old.comp, tol: old.tol }); rcRun(); renderAll(); }
+    else if (a === 'rcflt') { RC[t.dataset.s].flt = t.value; keep(); rcRun(); renderAll(); }
+    else if (a === 'rcname') { RC[t.dataset.s].name = t.value.trim(); keep(); renderAll(); }
+    else if (a === 'rcm') { RC.m[t.dataset.f] = t.type === 'checkbox' ? t.checked : t.type === 'number' ? Math.max(0, +t.value || 0) : t.value === 'true' ? true : t.value === 'false' ? false : t.value; RC.m.hits = 0; keep(); rcRun(); renderAll(); } });
+  document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (!t || S.tab !== 'R') return; const a = t.dataset.act;
+    if (a === 'rcclr') { RC[t.dataset.s].files = []; RC.m = null; rcRun(); renderAll(); }
+    else if (a === 'rcdel') { RC[t.dataset.s].files.splice(+t.dataset.i, 1); RC.m = null; rcRun(); renderAll(); }
+    else if (a === 'rcview') { RC.view = t.dataset.v; renderAll(); }
+    else if (a === 'rcauto') { if (RC.m) delete RC.prof[RC.m.sig]; rcSave(); RC.m = null; rcRun(); renderAll(); }
+    else if (a === 'rcprofdel') { delete RC.prof[t.dataset.k]; rcSave(); renderAll(); }
+    else if (a === 'rcxl') busy('Making Excel…', rcExcel); });
+  // files dropped on the page (not on a side box) while Reconcile is open: A if empty, else B
+  const _hf = handleFiles; handleFiles = async function (list) { if (S.tab !== 'R') return _hf(list); await rcAdd(RC.A.files.length && !RC.B.files.length ? 'B' : 'A', [...list]); };
+})();
+
+
 /* ===== ext: review.js ===== */
 /* ====================== SEMAK & EDIT — mini-Excel before every download ====================== */
 // Intercepts saveBlob (EXT.save). xlsx → spreadsheet editor: select cells, type values or =formulas (calculated live), insert / delete
@@ -8732,7 +9003,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.23';
+const SE_VER = 'v1.24';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
@@ -8855,7 +9126,7 @@ document.addEventListener('change', async e => {
       { k: 'J', jv: 'KT', name: 'Kuala Terengganu', sub: 'JV · month-end', s: 1 }, { k: 'J', jv: 'MS', name: 'Melaka Sentral', sub: 'JV · month-end', s: 1 },
       { k: 'J', jv: 'PRO', name: 'Prolintas (SILK · LKSA)', sub: 'JV · month-end · collection', s: 1 }, { k: 'J', jv: 'FERRY', name: 'Ferry', sub: 'JV · month-end · collection · no-pay days', s: 1 },
       { k: 'J', jv: 'KLIA', name: 'KLIA TQMS', sub: 'JV · month-end', s: 1 }] : []],
-    ['col', 'Collection', has('O') ? [{ k: 'O', co: 'QR', name: 'QR NSS', sub: 'RevPay → bank · received · outstanding' }, { k: 'O', co: 'WP', name: 'WavPay', sub: 'WavPay → bank · received · outstanding' }] : []],
+    ['col', 'Collection', [...(has('O') ? [{ k: 'O', co: 'QR', name: 'QR NSS', sub: 'RevPay → bank · received · outstanding' }, { k: 'O', co: 'WP', name: 'WavPay', sub: 'WavPay → bank · received · outstanding' }] : []), ...(has('R') ? [{ k: 'R', name: 'Reconcile', sub: 'Any two listings · kurang · lebih · beza' }] : [])]],
     ['mail', 'Email', [
       ...(has('E') ? [{ k: 'E', et: 'KT', name: 'Kuala Terengganu', sub: 'Daily settlement to operators' }, { k: 'E', et: 'MS', name: 'Melaka Sentral', sub: 'Daily settlement to operators' }] : []),
       { k: 'Q', mail: 'OPPAY', name: 'Operator Payment KT', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'OPPAYMS', name: 'Operator Payment MS', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'MANKT', name: 'Manual Pick Up KT', sub: 'Monthly manual invoice + trip list' }, { k: 'Q', mail: 'MANMS', name: 'Manual Pick Up MS', sub: 'Monthly manual invoice + trip list' }, { k: 'Q', mail: 'PRO', name: 'Prolintas', sub: 'LKSA · SILK settlement' },
