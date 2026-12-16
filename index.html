@@ -155,18 +155,19 @@ main{max-width:1560px;margin:0;padding:20px 28px 60px}
 .lnk{border:0;background:none;color:var(--pri);cursor:pointer;font:inherit;padding:0}.lnk:hover{text-decoration:underline}
 #panel .seg:has([data-act="term"]){display:none}
 @media(max-width:1000px){.shell{display:block}#side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:6px 10px;overflow-x:auto}#tabs{display:flex;gap:2px}#tabs .grp{display:none}#tabs button{width:auto;white-space:nowrap}#tabs button.on{box-shadow:inset 0 -2px 0 var(--pri)}main{padding:16px}}
+body.boot #drop{display:none}.bootmsg{color:var(--mut,#64748b);padding:10px;margin:0}
 </style>
 <script>(function(){var t='light';try{t=localStorage.getItem('se-theme')||'light'}catch(e){}document.documentElement.setAttribute('data-theme',t);
 document.addEventListener('DOMContentLoaded',function(){var w=document.getElementById('thm');if(!w)return;var mark=function(){[].forEach.call(w.children,function(b){b.classList.toggle('on',b.dataset.t===document.documentElement.getAttribute('data-theme'))})};mark();
 w.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;document.documentElement.setAttribute('data-theme',b.dataset.t);try{localStorage.setItem('se-theme',b.dataset.t)}catch(x){}mark()})})})();</script>
 </head>
-<body>
+<body class="boot">
 <header class="top">
   <div class="brand"><div class="logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h16M4 17h7"/><path d="M15 16l2.5 2.5L22 14"/></svg></div><div><b>Settlement Engine</b><small>NSS IT Solution</small></div></div>
 <div class="thm" id="thm"><button data-t="light">Light</button><button data-t="dim">Dim</button><button data-t="dark">Dark</button></div></header>
-<div class="shell"><aside id="side"><nav id="tabs"></nav></aside>
+<div class="shell"><aside id="side"><nav id="tabs"><p class="bootmsg">Loading…</p></nav></aside>
 <main>
-  <div id="ptitle" class="ph"></div>
+  <div id="ptitle" class="ph"><p class="bootmsg">Loading the engine… (first open can take a few seconds)</p></div>
   <div id="drop" class="drop hero">
     <svg class="hart" viewBox="0 0 300 120" aria-hidden="true"><defs><linearGradient id="hg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#14b8a6"/></linearGradient><linearGradient id="hg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#eef2ff"/></linearGradient></defs>
       <g class="hdocs"><rect x="14" y="30" width="54" height="68" rx="7" fill="#e0e7ff" transform="rotate(-8 41 64)"/><rect x="22" y="24" width="54" height="68" rx="7" fill="url(#hg2)" stroke="#c7d2fe" stroke-width="1.5"/><path d="M31 40h28M31 50h36M31 60h22M31 70h32M31 80h18" stroke="#a5b4fc" stroke-width="3" stroke-linecap="round"/><text x="49" y="111" font-size="9" text-anchor="middle" fill="#64748b" font-family="Segoe UI,Arial">CSV · XLS</text></g>
@@ -3495,7 +3496,7 @@ async function loadState() {
   S.E.dirLog = await DB.get('emailDirLog', null);
   DEF_SETK.ops.forEach(d => { if (!S.setK.ops.some(o => o.code === d.code)) S.setK.ops.push(JSON.parse(JSON.stringify(d))); });
 }
-(async function boot() { await tick(); await loadState(); for (const f of EXT.load) await f(); renderAll(); })();
+(async function boot() { await tick(); await loadState(); for (const f of EXT.load) await f(); renderAll(); document.body.classList.remove('boot'); })();
 
 
 /* ===== ext: cashbook.js ===== */
@@ -9277,7 +9278,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.29';
+const SE_VER = 'v1.30';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
@@ -9301,7 +9302,9 @@ body.dragging::after{content:"Drop files to read them";position:fixed;inset:10px
   async function check() {
     if (!/^https?:$/.test(location.protocol) || document.querySelector('.upd')) return;
     try {
-      const t = await (await fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' })).text(), m = /const SE_VER = '(v\d+\.\d+)'/.exec(t);
+      // version.txt is a few bytes; fetching the page itself cost 900 KB on every return to the tab
+      const r = await fetch(new URL('version.txt', location.href) + '?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+      const m = /^(v\d+\.\d+)\s*$/.exec(await r.text());
       const fresh = () => location.replace(location.pathname + '?v=' + m[1]);   // a new URL, so the browser cannot serve its cached copy
       // nothing loaded yet → switch to the new version straight away (once per version, in case the server itself is stale)
       if (m && seN(m[1]) > seN(SE_VER) && !(S.files || []).length && new URLSearchParams(location.search).get('v') !== m[1]) return fresh();
