@@ -7283,7 +7283,9 @@ function rcSources() {
     const kind = /DEBIT/.test(H) && /CREDIT/.test(H) && /BALANCE|DESCRIPTION/.test(H) ? 'bank' : /ROW LABELS|SUM OF/.test(H) || nrow < 3 ? 'summary' : refs.length ? 'transactions' : dateC && days.length >= nrow * 0.7 ? 'daily' : 'other';
     let text = (S0.files.join(' ') + ' ' + T.map(t => t.sheet).join(' ') + ' ' + H).toUpperCase(); for (const t of T) { for (const r of t.rows.slice(0, 400)) text += ' ' + r.v.filter(x => typeof x === 'string').join(' ').toUpperCase(); if (text.length > 60000) break; }
     const keys = refs.map(c => new Set(rcColVals(T, c, 60000).map(rcKey).filter(k => k && k.length >= 5)));
-    const base = S0.files.length > 1 ? `${S0.files[0].replace(/\.[^.]+$/, '').replace(/[\s_-]*\d{6}.*$/, '')} (${S0.files.length} files)` : S0.files[0].replace(/\.[^.]+$/, '');
+    // name a source after its most telling file ("Sales report 01 - 05.12.2026", not "Download (1)")
+    const nice = S0.files.find(f => !/^(download|export|data|book\d*|report|file|untitled)\s*(\(\d+\))?\.\w+$/i.test(f)) || S0.files[0];
+    const base = S0.files.length > 1 ? `${nice.replace(/\.[^.]+$/, '').replace(/[\s_-]*\d{6}.*$/, '')} (${S0.files.length} files)` : nice.replace(/\.[^.]+$/, '');
     const sheets = [...new Set(T.map(t => String(t.sheet)))], name = sheets.length === 1 && !/^(\d+|Sheet1|Worksheet|sheet1)$/i.test(sheets[0]) ? `${base} · ${sheets[0]}` : sheets.length > 1 ? `${base} · ${sheets[0]} +${sheets.length - 1}` : base;
     return Object.assign(S0, { cat: true, i, name, head, kind, nrow, dateC, amtC, refs, keys, from: days[0] || '', to: days[days.length - 1] || '', ndays: days.length, total, text }); });
 }
@@ -7306,7 +7308,7 @@ function rcSuggest(S) { const out = [], tx = S.filter(x => x.kind === 'transacti
   lump.forEach(b => tx.forEach(a => { if (over(a, b)) out.push({ a, b, score: Math.min(a.ndays, b.ndays) / 1000, why: `${b.kind === 'bank' ? 'bank credits' : 'day totals'} over the same days`, mode: 'days' }); }));
   return out.sort((x, y) => y.score - x.score).slice(0, 8); }
 function rcUse(A, B, mode) {   // put the chosen sources on the two sides and run
-  const side = (L, sd) => { RC[sd].files = L.map(x => ({ name: x.files.join(', '), tables: x.T })); RC[sd].name = L.map(x => x.name.replace(/ · .*/, '').replace(/\([^)]*\)/g, '').replace(/[_]+/g, ' ').replace(/[\s-]*\d{4}-\d\d-\d\d\b|[\s-]*\b\d{6,8}\b.*$/g, '').replace(/\s+/g, ' ').trim()).join(' + ').toUpperCase().replace(/^(.{0,38})\s.{3,}$/, (m0, p1) => m0.length > 40 ? p1 : m0); RC[sd].flt = ''; };
+  const side = (L, sd) => { RC[sd].files = L.map(x => ({ name: x.files.join(', '), tables: x.T })); RC[sd].name = L.map(x => x.name.replace(/ · .*/, '').replace(/\([^)]*\)/g, '').replace(/[_]+/g, ' ').replace(/[\s-]*\d{4}-\d\d-\d\d\b|[\s-]*\b\d{6,8}\b.*$|[\s-]*\b\d{1,2}(\s*-\s*\d{1,2})?[.\/]\d{1,2}[.\/]\d{2,4}\b.*$/g, '').replace(/\s+/g, ' ').trim()).join(' + ').toUpperCase().replace(/^(.{0,38})\s.{3,}$/, (m0, p1) => m0.length > 40 ? p1 : m0); RC[sd].flt = ''; };
   side(A, 'A'); side(B, 'B'); [...A, ...B].forEach(x => x.T.forEach(t => { t.off = false; t.autoOff = false; }));
   const bank = B.find(x => x.kind === 'bank'); if (bank) RC.B.flt = rcBankWord(bank, RC.q);
   const bankA = A.find(x => x.kind === 'bank'); if (bankA) RC.A.flt = rcBankWord(bankA, RC.q);
@@ -7402,7 +7404,11 @@ function rcMatch(a, b, m) {
       const k = ik >= 0 ? rcKey(r.v[ik]) : '';
       return { side, t, r, k: k && m.comp ? k + '#' + c : k, ref: k, c: c || 0, sc: sc || 0, d: id >= 0 ? rcDay(r.v[id]) : '', s: id >= 0 && m.tol ? rcTime(r.v[id]) : null,
         rf: (sc || 0) < 0 || r.v.some(x => typeof x === 'string' && RF.test(x)), bin: ic >= 0 ? binOf(r.v[ic]) : '' }; }); });
-  const A = rowsOf(a, 'A'), B = rowsOf(b, 'B');
+  // the same row in more than one file of one side (a 01/12 file + a 01-03/12 file + a 01-05/12 file) counts once
+  const dupF = { A: [0, 0], B: [0, 0] };
+  const once = (L, sd) => { const seen = new Map(); return L.filter(x => { const t = x.t, sig = t.head.map((h, i) => /^(no\.?|#|bil\.?|col \d+|)$/i.test(String(h).trim()) ? '' : (x.r.v[i] instanceof Date ? x.r.v[i].getTime() : x.r.v[i] ?? '')).join('\u0001');
+    const f = seen.get(sig); if (f === undefined) { seen.set(sig, t.file); return true; } if (f === t.file) return true; dupF[sd][0]++; dupF[sd][1] += x.c; return false; }); };
+  const A = once(rowsOf(a, 'A'), 'A'), B = once(rowsOf(b, 'B'), 'B');
   // one side is a daily lump (bank credit, payout) and there is no reference: compare day totals, B moved by its day offset
   const lump = m.lump === true || (m.lump !== false && !keyed('A') && !keyed('B') && A.length && B.length && (A.length >= 5 * B.length || B.length >= 5 * A.length));
   if (lump) return rcLump(a, b, A, B, m);
@@ -7469,13 +7475,14 @@ function rcMatch(a, b, m) {
   // reason and age of every open item
   const dd = L => L.filter(x => !x.bf && x.d).map(x => x.d).sort(), dA = dd(A), dB = dd(B), last = [dA[dA.length - 1] || '', dB[dB.length - 1] || ''].sort()[1];
   const nA = RC.A.name || 'A', nB = RC.B.name || 'B', dupSet = new Set(dup.map(p => p[1]));
-  const bins = { A: new Set(A.map(x => x.bin).filter(Boolean)), B: new Set(B.map(x => x.bin).filter(Boolean)) };
+  const bins = { A: new Set(A.map(x => x.bin).filter(Boolean)), B: new Set(B.map(x => x.bin).filter(Boolean)) }, refs = { A: new Set(A.map(x => x.ref)), B: new Set(B.map(x => x.ref)) };
+  dup.splice(0, dup.length, ...dup.filter(([s, x]) => refs[s === 'A' ? 'B' : 'A'].has(x.ref)));   // several tickets of one payment that never arrived are not duplicates
   const why = (x, side) => { const o = side === 'A' ? dB : dA, on = side === 'A' ? nB : nA;
     if (x.bf) return `Brought forward from ${rcDmy(x.bf.at || '') || 'last run'} — still open`;
     if (x.rf) return 'Refund / void / reversal';
     // card number prefix (BIN) never seen on the other side: another card scheme, settled in another file (a ticket split over several rows is not a duplicate)
     if (x.bin && bins[side === 'A' ? 'B' : 'A'].size && !bins[side === 'A' ? 'B' : 'A'].has(x.bin)) return `Card type not in ${on} — another scheme's settlement file`;
-    if (dupSet.has(x)) return 'Duplicate reference';
+    if (dupSet.has(x) && refs[side === 'A' ? 'B' : 'A'].has(x.ref)) return 'Duplicate reference';
     if (x.d && o.length && x.d > o[o.length - 1]) return `After ${on}'s last day (${rcDmy(o[o.length - 1])}) — expect it in the next ${on} file`;
     if (x.d && o.length && x.d < o[0]) return `Before ${on}'s first day (${rcDmy(o[0])}) — previous period`;
     if (x.d && o.length && x.d === o[o.length - 1]) return `On ${on}'s last day — check the cut-off time`;
@@ -7484,9 +7491,9 @@ function rcMatch(a, b, m) {
   kur.forEach(x => { x.why = why(x, 'A'); x.age = age(x); }); leb.forEach(y => { y.why = why(y, 'B'); y.age = age(y); });
   const days = {}, D = d => days[d || '—'] = days[d || '—'] || { d: d || '—', an: 0, ac: 0, bn: 0, bc: 0, kn: 0, kc: 0, ln: 0, lc: 0 };
   A.forEach(x => { if (x.bf || !inR(x)) return; const o = D(x.d); o.an++; o.ac += x.c; }); B.forEach(y => { if (y.bf || !inR(y)) return; const o = D(y.d); o.bn++; o.bc += y.c; });
-  kur.forEach(x => { if (x.bf) return; const o = D(x.d); o.kn++; o.kc += x.c; }); leb.forEach(y => { if (y.bf) return; const o = D(y.d); o.ln++; o.lc += y.c; });
+  kur.forEach(x => { if (x.bf) return; const o = D(x.d); o.kn++; o.kc += x.c; if (/^Card type/.test(x.why)) { o.on = (o.on || 0) + 1; o.oc = (o.oc || 0) + x.c; } }); leb.forEach(y => { if (y.bf) return; const o = D(y.d); o.ln++; o.lc += y.c; });
   const skip = [...a.T.filter(t => !use(t, 'A')).map(t => `${t.file} (sheet ${t.sheet}, ${t.rows.length} rows)`), ...b.T.filter(t => !use(t, 'B')).map(t => `${t.file} (sheet ${t.sheet}, ${t.rows.length} rows)`)];
-  return { per: { mode: pmode, from, to, a0, a1, b0, b1, out, zero: { A: zero.A[0], B: zero.B[0] } }, skip, A: A.filter(x => !x.bf && inR(x)), B: B.filter(y => !y.bf && inR(y)), mt, amt, tolL, cross, fz, grp, net0, fall, dup, kur, leb, cleared, last, days: Object.values(days).sort((p, q) => p.d < q.d ? -1 : 1) };
+  return { per: { mode: pmode, from, to, a0, a1, b0, b1, out, zero: { A: zero.A[0], B: zero.B[0] }, dupF }, skip, A: A.filter(x => !x.bf && inR(x)), B: B.filter(y => !y.bf && inR(y)), mt, amt, tolL, cross, fz, grp, net0, fall, dup, kur, leb, cleared, last, days: Object.values(days).sort((p, q) => p.d < q.d ? -1 : 1) };
 }
 const rcShift = (d, n) => { if (!d || !n) return d; const t = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)); return t.toISOString().slice(0, 10); };
 function rcLump(a, b, A, B, m) {
@@ -7535,7 +7542,8 @@ function rcOutText(R) {
   [['A', nA, P.a1], ['B', nB, P.b1]].forEach(([sd, n]) => { const o = P.out[sd];
     if (o.pre[0]) L.push(`${n}: ${o.pre[0].toLocaleString()} rows (RM ${rcRM(o.pre[1])}) before ${rcDmy(P.from)}`);
     if (o.post[0]) L.push(`${n}: ${o.post[0].toLocaleString()} rows (RM ${rcRM(o.post[1])}) after ${rcDmy(P.to)}`); });
-  [['A', nA], ['B', nB]].forEach(([sd, n]) => { const z = P.zero && P.zero[sd]; if (z) L.push(`${n}: ${z.toLocaleString()} rows of RM 0.00 left out (card check / tap rows)`); });
+  [['A', nA], ['B', nB]].forEach(([sd, n]) => { const z = P.zero && P.zero[sd]; if (z) L.push(`${n}: ${z.toLocaleString()} rows of RM 0.00 left out (card check / tap rows)`);
+    const d = P.dupF && P.dupF[sd]; if (d && d[0]) L.push(`${n}: ${d[0].toLocaleString()} rows (RM ${rcRM(d[1])}) are in more than one file — counted once`); });
   if (!L.length) return '';
   const why = P.mode === 'common' ? ` — ${nA} has ${rcDmy(P.a0)}–${rcDmy(P.a1)}, ${nB} has ${rcDmy(P.b0)}–${rcDmy(P.b1)}; only the days in both are compared` : '';
   return L.join(' · ') + why;
@@ -7581,37 +7589,76 @@ function rcReportFile() { const R = RC.res, ds = R.days.map(o => o.d).filter(d =
 
 /* ---------- Excel ---------- */
 async function rcExcel() {
-  const R = RC.res, m = RC.m, nA = RC.A.name || 'A', nB = RC.B.name || 'B', wb = new ExcelJS.Workbook(), bold = { bold: true }, money = '#,##0.00;[Red]-#,##0.00';
-  { const Bg = rcBridge(R), W = rcWhyTable(R), G = rcAging(R), ws = wb.addWorksheet('REPORT'), ds = R.days.map(o => o.d).filter(d => d !== '—'), add = (r, st) => { const x = ws.addRow(r); if (st) x.font = st; return x; };
-    ws.getColumn(1).width = 60; ws.getColumn(2).width = 18; ws.getColumn(3).width = 10; ws.getColumn(2).numFmt = money;
-    add([`RECONCILIATION REPORT — ${nA} vs ${nB}`], { bold: true, size: 14 }); add([`Period compared ${ds.length ? rcDmy(ds[0]) + ' – ' + rcDmy(ds[ds.length - 1]) : '—'} · prepared ${new Date().toLocaleString('en-GB')}`]); if (rcOutText(R)) add([`Not compared: ${rcOutText(R)}`]); add([]);
-    add(['1. RECONCILIATION STATEMENT', 'RM'], bold); add([`Total ${nA} (${R.A.length} rows)`, Bg.tA / 100], bold); Bg.lines.forEach(([l, c]) => add([l, c / 100])); if (Bg.rest) add(['NOT EXPLAINED', Bg.rest / 100], { bold: true, color: { argb: 'FFB3261E' } });
-    add([`Total ${nB} (${R.B.length} rows)`, Bg.tB / 100], bold); add([Bg.rest ? 'Part of the difference is not explained' : 'Every sen of the difference is explained'], { bold: true, color: { argb: Bg.rest ? 'FFB3261E' : 'FF0A7A3C' } }); add([]);
-    add(['2. OPEN ITEMS BY REASON', 'RM', 'ITEMS'], bold); W.forEach(w => add([`${w.sd === 'A' ? 'SHORT' : 'EXTRA'} · ${w.w}`, w.c / 100, w.n])); if (!W.length) add(['None']); add([]);
-    if (G.length) { add(['3. AGE OF OPEN ITEMS', 'RM', 'ITEMS'], bold); G.forEach(g => add([g.l, g.c / 100, g.n])); add([]); }
-    add(['4. MATCHED BY', '', 'PAIRS'], bold); [['Same reference', R.mt.length - R.fz.length], ['Reference almost the same', R.fz.length], ['Groups (one-to-many)', R.grp.length], ['Cancelled pairs (net 0)', R.net0.length], ['Date + amount', R.fall.length], ['Fee / rounding within tolerance', R.tolL.length], ['Open items b/f cleared', R.cleared.length]].forEach(([l, n]) => { if (n) add([l, null, n]); });
-    add([]); add(['Prepared by: ____________________']); add(['Checked by: ____________________']); add(['Approved by: ____________________']); }
-  const sh = (name, head, rows, w) => { const ws = wb.addWorksheet(name.slice(0, 31)); ws.addRow(head).font = bold; rows.forEach(r => ws.addRow(r)); ws.views = [{ state: 'frozen', ySplit: 1 }]; ws.columns.forEach((c, i) => { c.width = (w && w[i]) || 16; }); head.forEach((h, i) => { if (/RM|AMAUN|BEZA/.test(h)) ws.getColumn(i + 1).numFmt = money; }); return ws; };
-  sh('DAILY', ['DATE', `${nA} TXN`, `${nA} RM`, `${nB} TXN`, `${nB} RM`, `DIFFERENCE RM (${nB} - ${nA})`, 'TXN SHORT', 'RM SHORT', 'TXN EXTRA', 'RM EXTRA', 'STATUS'],
-    (() => { const L0 = R.days.map(o => [o.d === '—' ? '—' : rcDmy(o.d), o.an, o.ac / 100, o.bn, o.bc / 100, (o.bc - o.ac) / 100, o.kn, o.kc / 100, o.ln, o.lc / 100, o.ac === o.bc && !o.kn && !o.ln ? 'TALLY' : 'DIFFERENCE']);
-      const t = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => Math.round(L0.reduce((x, r) => x + r[i] * 100, 0)) / 100); t[0] = Math.round(t[0] / 100); t[2] = Math.round(t[2] / 100); t[5] = Math.round(t[5] / 100); t[7] = Math.round(t[7] / 100);
-      return [...L0, ['TOTAL', ...t, t[1] === t[3] ? 'SAME TOTAL' : 'DIFFERENCE']]; })());
-  { const pf = {}; [['A', R.A], ['B', R.B]].forEach(([sd, L0]) => L0.forEach(x => { const k = sd + '\u0000' + x.t.file + '\u0000' + x.t.sheet; const q = pf[k] = pf[k] || [0, 0, 0, 0]; q[0]++; q[1] += x.c; if (!x.u) { q[2]++; q[3] += x.c; } }));
-    sh('PER FILE', ['SIDE', 'FILE', 'SHEET', 'TXN', 'RM', 'OPEN TXN', 'OPEN RM'], Object.entries(pf).map(([k, q]) => { const [sd, f, st] = k.split('\u0000'); return [sd === 'A' ? nA : nB, f, st, q[0], q[1] / 100, q[2], q[3] / 100]; }), [16, 50, 16, 10, 16, 12, 14]); }
-  const full = (x) => { const t = x.t; return [t.file, t.sheet, x.r.r, ...t.head.map((h, i) => `${h}: ${x.r.v[i] instanceof Date ? x.r.v[i].toISOString().slice(0, 19).replace('T', ' ') : x.r.v[i] ?? ''}`)]; };
-  const oh = ['DATE', 'REFERENCE', 'AMOUNT RM', 'AGE (DAYS)', 'REASON', 'STATUS', 'NOTE', 'FILE', 'SHEET', 'ROW', 'DETAILS'], ow = [12, 26, 12, 8, 46, 16, 30, 34, 10, 7, 120];
-  const orow = sd => x => { const st = rcSt(sd, x); return [rcDmy(x.d), x.ref, x.c / 100, x.age, x.why, st.st || 'Open', st.note || '', ...full(x).slice(0, 3), full(x).slice(3).join(' · ')]; };
-  sh(`SHORT (${nA} only)`, oh, R.kur.map(orow('A')), ow);
-  sh(`EXTRA (${nB} only)`, oh, R.leb.map(orow('B')), ow);
+  const R = RC.res, m = RC.m, nA = RC.A.name || 'A', nB = RC.B.name || 'B', wb = new ExcelJS.Workbook(), money = '#,##0.00;[Red]-#,##0.00', int = '#,##0';
+  const NAVY = 'FF1F3A5F', SOFT = 'FFF1F5F9', LINE = 'FFCBD5E1', OKC = 'FF0A7A3C', BADC = 'FFB3261E';
+  const thin = { style: 'thin', color: { argb: LINE } }, box = { top: thin, left: thin, bottom: thin, right: thin }, fill = a => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: a } });
+  const head = row => row.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(NAVY); c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }; c.border = box; });
+  const Bg = rcBridge(R), W = rcWhyTable(R), ds = R.days.map(o => o.d).filter(d => d !== '—'), per = ds.length ? `${rcDmy(ds[0])} – ${rcDmy(ds[ds.length - 1])}` : '—';
+  const T = R.days.reduce((x, o) => { ['an', 'ac', 'bn', 'bc', 'kn', 'kc', 'ln', 'lc', 'on', 'oc'].forEach(k => x[k] += o[k] || 0); return x; }, { an: 0, ac: 0, bn: 0, bc: 0, kn: 0, kc: 0, ln: 0, lc: 0, on: 0, oc: 0 }), oth = T.on > 0;
+  const files = sd => [...new Set(R[sd].map(x => x.t.file))].join(', ');
+  /* ---- 1 · the reconciliation, one page ---- */
+  { const ws = wb.addWorksheet('RECONCILIATION', { views: [{ showGridLines: false }], pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 } } });
+    // [group title, sub title, width]: a group title over two columns is merged (side name over TXN / RM)
+    const cols = [['DATE', '', 12], [nA, 'TXN', 9], [nA, 'RM', 15], [nB, 'TXN', 9], [nB, 'RM', 15], [`DIFFERENCE`, '', 15], ...(oth ? [['OTHER CARD TYPE', '', 16], [`${nA} LESS OTHER CARDS`, '', 18]] : []), ['SHORT', 'TXN', 8], ['SHORT', 'RM', 13], ['EXTRA', 'TXN', 8], ['EXTRA', 'RM', 13], ['STATUS', '', 13]];
+    const N = cols.length; cols.forEach(([, , w], i) => ws.getColumn(i + 1).width = w);
+    const line = (txt, st, h) => { const r = ws.addRow([txt]); ws.mergeCells(r.number, 1, r.number, N); Object.assign(r.getCell(1), st || {}); if (h) r.height = h; r.getCell(1).alignment = { wrapText: true, vertical: 'middle', ...(r.getCell(1).alignment || {}) }; return r; };
+    line(`RECONCILIATION — ${nA} vs ${nB}`, { font: { bold: true, size: 16, color: { argb: 'FFFFFFFF' } }, fill: fill(NAVY) }, 28);
+    line(`A · ${nA}: ${files('A')}`, { font: { color: { argb: 'FF475569' } } }); line(`B · ${nB}: ${files('B')}`, { font: { color: { argb: 'FF475569' } } });
+    line(`Period compared: ${per}   ·   Prepared ${new Date().toLocaleString('en-GB')}`, { font: { color: { argb: 'FF475569' } } }); ws.addRow([]);
+    // summary: the statement
+    const sec = t => { const r = line(t, { font: { bold: true, size: 12, color: { argb: NAVY } } }); r.getCell(1).border = { bottom: { style: 'medium', color: { argb: NAVY } } }; };
+    sec('1 · SUMMARY');
+    const st = (lab, v, b, col) => { const r = ws.addRow([lab]); ws.mergeCells(r.number, 1, r.number, 5); const c = r.getCell(6); c.value = v; c.numFmt = money; if (b) { r.getCell(1).font = c.font = { bold: true, ...(col ? { color: { argb: col } } : {}) }; c.border = { top: thin }; } return r; };
+    st(`Total ${nA} (${R.A.length.toLocaleString()} rows)`, Bg.tA / 100, true);
+    { const own = L => L.filter(x => !x.bf), by = L => { const o = new Map(); own(L).forEach(x => { const k = x.why.replace(/ — .*$/, ''); const q = o.get(k) || [0, 0]; q[0]++; q[1] += x.c; o.set(k, q); }); return [...o].sort((p, q) => q[1][1] - p[1][1]); };
+      const S0 = by(R.kur), E0 = by(R.leb), oc = S0.filter(([k]) => /^Card type/.test(k)).reduce((t, [, q]) => t + q[1], 0);
+      if (oc) { st(`   Less: other card type — settled in another scheme's file (${S0.find(([k]) => /^Card type/.test(k))[1][0].toLocaleString()} rows)`, -oc / 100); st(`${nA} less other card type`, (Bg.tA - oc) / 100, true); }
+      S0.filter(([k]) => !/^Card type/.test(k)).forEach(([k, q]) => st(`   Less: ${k} (${q[0].toLocaleString()} rows)`, -q[1] / 100));
+      E0.forEach(([k, q]) => st(`   Add: ${k} (${q[0].toLocaleString()} rows)`, q[1] / 100));
+      Bg.lines.filter(([l]) => !/^(SHORT|EXTRA) — /.test(l)).forEach(([l, c]) => st('   ' + l, c / 100)); }
+    if (Bg.rest) st('   NOT EXPLAINED', Bg.rest / 100, true, BADC);
+    st(`Total ${nB} (${R.B.length.toLocaleString()} rows)`, Bg.tB / 100, true);
+    { const ok = !Bg.rest, r = line(ok ? (Bg.tA === Bg.tB ? '✓ TALLY — both sides agree to the sen' : '✓ Every sen of the difference is explained below') : '✗ Part of the difference is NOT explained — check the open items', { font: { bold: true, color: { argb: ok ? OKC : BADC } } }); r.getCell(1).fill = fill(ok ? 'FFE8F5EE' : 'FFFDECEA'); }
+    ws.addRow([]);
+    // by day
+    sec('2 · BY DAY'); { const r1 = ws.addRow(cols.map(c => c[0])), r2 = ws.addRow(cols.map(c => c[1])); head(r1); head(r2); r1.height = 30; r2.height = 18; r2.font = { size: 9 };
+      for (let i = 0; i < N; i++) { if (!cols[i][1]) ws.mergeCells(r1.number, i + 1, r2.number, i + 1); else if (i + 1 < N && cols[i + 1][0] === cols[i][0]) { ws.mergeCells(r1.number, i + 1, r1.number, i + 2); i++; } }
+      for (let i = 1; i <= N; i++) r2.getCell(i).font = { bold: true, size: 9, color: { argb: 'FFFFFFFF' } }; }
+    const drow = (o, lab, tot) => { const sh = o.kn - (o.on || 0), sc = o.kc - (o.oc || 0), okd = o.ac === o.bc && !o.kn && !o.ln;
+      const r = ws.addRow([lab, o.an, o.ac / 100, o.bn, o.bc / 100, (o.bc - o.ac) / 100, ...(oth ? [(o.oc || 0) / 100, (o.ac - (o.oc || 0)) / 100] : []), sh || null, sh ? sc / 100 : null, o.ln || null, o.ln ? o.lc / 100 : null, okd ? 'TALLY' : !sh && !o.ln && oth ? 'OTHER CARDS' : 'DIFFERENCE']);
+      r.eachCell({ includeEmpty: true }, (c, i) => { c.border = box; if (i > 1 && i < N) c.numFmt = [2, 4, 7 + (oth ? 2 : 0), 9 + (oth ? 2 : 0)].includes(i) ? int : money; if (tot) { c.font = { bold: true }; c.fill = fill(SOFT); c.border = { ...box, top: { style: 'double', color: { argb: 'FF334155' } } }; } });
+      const s = r.getCell(N); s.alignment = { horizontal: 'center' }; s.font = { bold: true, color: { argb: s.value === 'DIFFERENCE' ? BADC : OKC } }; r.getCell(1).alignment = { horizontal: 'left' }; };
+    R.days.forEach(o => drow(o, o.d === '—' ? 'no date' : rcDmy(o.d))); drow(T, 'TOTAL', true);
+    if (oth) line(`OTHER CARD TYPE = card numbers (BIN) never seen in ${nB}: settled through another scheme's file (e.g. Visa / Mastercard credit via the merchant bank). ${nA} LESS OTHER CARDS is what ${nB} should cover.`, { font: { italic: true, size: 9, color: { argb: 'FF64748B' } } }, 30);
+    ws.addRow([]);
+    // reasons
+    sec('3 · OPEN ITEMS BY REASON'); { const r = ws.addRow(['SIDE', 'REASON']); ws.mergeCells(r.number, 2, r.number, N - 2); r.getCell(N - 1).value = 'ITEMS'; r.getCell(N).value = 'RM'; head(r); }
+    (W.length ? W : [{ sd: '', w: 'None — nothing open', n: '', c: '' }]).forEach(w => { const r = ws.addRow([w.sd === 'A' ? 'SHORT' : w.sd === 'B' ? 'EXTRA' : '', w.w]); ws.mergeCells(r.number, 2, r.number, N - 2); r.getCell(N - 1).value = w.n === '' ? null : w.n; r.getCell(N - 1).numFmt = int; r.getCell(N).value = w.c === '' ? null : w.c / 100; r.getCell(N).numFmt = money; r.eachCell({ includeEmpty: true }, c => c.border = box); });
+    ws.addRow([]);
+    // notes
+    sec('4 · NOTES');
+    const how = `Matched on ${m.keyA || '—'} = ${m.keyB || '—'} · amount ${m.amtA || '—'} / ${m.amtB || '—'} · date ${m.dateA || '—'} / ${m.dateB || '—'}${R.grp.length ? ` · ${R.grp.length.toLocaleString()} references paid as one (several ${nA} rows = one ${nB} row)` : ''}.`;
+    line(how, { font: { size: 10 } }, 30); if (rcOutText(R)) line(`Not compared: ${rcOutText(R)}`, { font: { size: 10, color: { argb: 'FF64748B' } } }, 44);
+    ws.addRow([]);
+    { const r = ws.addRow([]), q = Math.floor(N / 3); [['Prepared by', 1], ['Checked by', 1 + q], ['Approved by', 1 + 2 * q]].forEach(([l, c]) => { r.getCell(c).value = `${l}: ____________________`; }); const d = ws.addRow([]); [1, 1 + q, 1 + 2 * q].forEach(c => d.getCell(c).value = 'Date: ____________'); }
+  }
+  /* ---- 2 · detail sheets, only the ones with rows ---- */
+  const sh = (name, hd, rows, w) => { if (!rows.length) return; const ws = wb.addWorksheet(name.slice(0, 31), { views: [{ state: 'frozen', ySplit: 1 }] }); head(ws.addRow(hd)); ws.getRow(1).height = 30; rows.forEach(r => ws.addRow(r));
+    ws.columns.forEach((c, i) => { c.width = (w && w[i]) || 16; if (/RM|AMOUNT|DIFFERENCE/.test(hd[i])) c.numFmt = money; }); ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: hd.length } }; };
+  const info = x => x.t.head.map((h, i) => { const v = x.r.v[i]; if (v == null || v === '' || /^(col \d+|)$/i.test(String(h).trim())) return ''; return `${h}: ${v instanceof Date ? v.toISOString().slice(0, 19).replace('T', ' ') : v}`; }).filter(Boolean).join(' · ');
+  const oh = ['DATE', 'REFERENCE', 'AMOUNT RM', 'REASON', 'AGE (DAYS)', 'STATUS', 'NOTE', 'FILE', 'ROW', 'DETAILS'], ow = [12, 20, 12, 44, 9, 12, 24, 34, 7, 110];
+  const orow = sd => x => { const s = rcSt(sd, x); return [rcDmy(x.d), x.ref, x.c / 100, x.why, x.age, s.st || 'Open', s.note || '', x.t.file, x.r.r, info(x)]; };
+  sh(`SHORT (${nA} only)`, oh, R.kur.map(orow('A')), ow); sh(`EXTRA (${nB} only)`, oh, R.leb.map(orow('B')), ow);
+  const ph = ['REFERENCE', `DATE ${nA}`, `AMOUNT ${nA} RM`, `DATE ${nB}`, `AMOUNT ${nB} RM`, 'DIFFERENCE RM', `FILE ${nA}`, 'ROW', `FILE ${nB}`, 'ROW'], pw = [20, 12, 14, 12, 14, 14, 34, 7, 34, 7];
   const pair = L => L.map(([x, y]) => [x.ref, rcDmy(x.d), x.c / 100, rcDmy(y.d), y.c / 100, (y.c - x.c) / 100, x.t.file, x.r.r, y.t.file, y.r.r]);
-  const ph = [`REFERENCE`, `DATE ${nA}`, `AMOUNT ${nA} RM`, `DATE ${nB}`, `AMOUNT ${nB} RM`, 'DIFFERENCE RM', `FILE ${nA}`, 'ROW', `FILE ${nB}`, 'ROW'];
-  sh('AMOUNT DIFFERS', ph, pair(R.amt)); sh('FEE - ROUNDING', ph, pair(R.tolL)); sh('REFERENCE ALMOST SAME', ph, pair(R.fz)); sh('CROSS-DATE', ph, pair(R.cross)); sh('DATE + AMOUNT', ph, pair(R.fall));
-  sh('GROUPS ONE-TO-MANY', ['REFERENCE', `TXN ${nA}`, `RM ${nA}`, `TXN ${nB}`, `RM ${nB}`, 'DIFFERENCE RM'], R.grp.map(g => { const p = g.A.reduce((t, x) => t + x.c, 0), q = g.B.reduce((t, y) => t + y.c, 0); return [g.ref, g.A.length, p / 100, g.B.length, q / 100, (q - p) / 100]; }));
+  sh('AMOUNT DIFFERS', ph, pair(R.amt), pw); sh('FEE - ROUNDING', ph, pair(R.tolL), pw); sh('REFERENCE ALMOST SAME', ph, pair(R.fz), pw); sh('DATE + AMOUNT', ph, pair(R.fall), pw); sh('CROSS-DATE', ph, pair(R.cross), pw);
+  sh('PAID AS ONE (GROUPS)', ['REFERENCE', `${nA} TXN`, `${nA} RM`, `${nB} TXN`, `${nB} RM`, 'DIFFERENCE RM'], R.grp.map(g => { const p = g.A.reduce((t, x) => t + x.c, 0), q = g.B.reduce((t, y) => t + y.c, 0); return [g.ref, g.A.length, p / 100, g.B.length, q / 100, (q - p) / 100]; }), [20, 10, 14, 10, 14, 14]);
   sh('CANCELLED (NET 0)', ['SIDE', 'REFERENCE', 'TXN', 'AMOUNT (+/-)'], R.net0.map(g => [g.side === 'A' ? nA : nB, g.ref, g.L.length, g.L.map(x => (x.sc / 100).toFixed(2)).join(' / ')]));
   sh('BROUGHT FORWARD CLEARED', ['SIDE', 'REFERENCE', 'DATE', 'AMOUNT RM', 'FROM FILE'], R.cleared.map(x => [x.side === 'A' ? nA : nB, x.ref, rcDmy(x.d), x.c / 100, x.bf.file]));
-  sh('DUPLICATE REFERENCES', ['SIDE', 'REFERENCE', 'DATE', 'AMOUNT RM', 'FILE', 'ROW'], R.dup.map(([s, x]) => [s === 'A' ? nA : nB, x.ref, rcDmy(x.d), x.c / 100, x.t.file, x.r.r]));
-  sh('HOW MATCHED', ['', nA, nB], [...((m.lays || []).length ? m.lays.map(l => [`${l.side === 'A' ? nA : nB}: ${l.files.join(' · ')}`.slice(0, 250), `reference ${l.key || '—'} · amount ${l.amt || '—'}`, `date ${l.date || '—'}`]) : [['Reference', m.keyA, m.keyB], ['Amount', m.amtA, m.amtB], ['Date', m.dateA, m.dateB]]), ['Reference + amount together', m.comp ? 'Yes' : 'No', ''], ['Time tolerance (seconds)', +m.tol || 0, ''], ['Compare', R.lump ? `day totals, ${nB} date ${R.lump.off >= 0 ? '-' : '+'}${Math.abs(R.lump.off)} day(s)` : 'row by row', ''], ['Ignore +/- sign', m.abs ? 'Yes' : 'No', ''], ['Match the rest by date + amount', m.fall ? `Yes (± ${+m.win || 0} days)` : 'No', ''], ['Reference almost the same (±3 characters)', m.fuzzy !== false ? 'Yes' : 'No', ''], ['Groups one-to-many / cancelled net 0', m.group !== false ? 'Yes' : 'No', ''], ['Amount tolerance', `RM ${+m.atol || 0} / ${+m.apct || 0}%`, ''], ['Only rows containing', RC.A.flt || '(all)', RC.B.flt || '(all)'], ['Days compared', R.per ? (R.per.from ? `${rcDmy(R.per.from)} – ${rcDmy(R.per.to)}` : 'all') : 'all', ''], ['Files', RC.A.files.map(f => f.name).join(' · '), RC.B.files.map(f => f.name).join(' · ')]], [36, 60, 60]);
-  const ds = R.days.map(o => o.d).filter(d => d !== '—'), tag = ds.length ? `${ds[0].slice(2).replace(/-/g, '')}${ds.length > 1 ? '-' + ds[ds.length - 1].slice(2).replace(/-/g, '') : ''}` : '';
+  sh('DUPLICATE REFERENCES', ['SIDE', 'REFERENCE', 'DATE', 'AMOUNT RM', 'FILE', 'ROW'], R.dup.map(([s, x]) => [s === 'A' ? nA : nB, x.ref, rcDmy(x.d), x.c / 100, x.t.file, x.r.r]), [20, 20, 12, 14, 40, 7]);
+  { const pf = {}; [['A', R.A], ['B', R.B]].forEach(([sd, L0]) => L0.forEach(x => { const k = sd + '\u0000' + x.t.file + '\u0000' + x.t.sheet; const q = pf[k] = pf[k] || [0, 0, 0, 0]; q[0]++; q[1] += x.c; if (!x.u) { q[2]++; q[3] += x.c; } }));
+    const L = Object.entries(pf); if (L.length > 2) sh('PER FILE', ['SIDE', 'FILE', 'SHEET', 'TXN', 'RM', 'OPEN TXN', 'OPEN RM'], L.map(([k, q]) => { const [sd, f, st] = k.split('\u0000'); return [sd === 'A' ? nA : nB, f, st, q[0], q[1] / 100, q[2], q[3] / 100]; }), [22, 50, 14, 10, 15, 10, 15]); }
+  const tag = ds.length ? `${ds[0].slice(2).replace(/-/g, '')}${ds.length > 1 ? '-' + ds[ds.length - 1].slice(2).replace(/-/g, '') : ''}` : '';
   saveBlob(`RECON ${nA} vs ${nB} ${tag}.xlsx`.replace(/[\\/:*?"<>|]/g, ' '), new Blob([await wb.xlsx.writeBuffer()]));
 }
 
@@ -7664,9 +7711,9 @@ EXT.render.R = function renderR() {
         : `<tr><th>Reference</th><th>${nA} date</th><th class="r">${nA} RM</th><th>${nB} date</th><th class="r">${nB} RM</th><th class="r">Difference</th></tr>${V.slice(0, 300).map(([x, y]) => `<tr><td>${esc(x.ref || y.ref)}</td><td>${rcDmy(x.d)}</td><td class="r">${rcRM(x.c)}</td><td>${rcDmy(y.d)}</td><td class="r">${rcRM(y.c)}</td><td class="r">${rcRM(y.c - x.c)}</td></tr>`).join('')}`}</table></div>${V.length > 300 ? `<p class="hint">First 300 of ${V.length.toLocaleString()} — all are in the Excel.</p>` : ''}`;
     }
     // 3 · day by day and per file, folded
-    const T0 = R.days.reduce((x, o) => { ['an', 'ac', 'bn', 'bc', 'kn', 'kc', 'ln', 'lc'].forEach(k => x[k] += o[k]); return x; }, { an: 0, ac: 0, bn: 0, bc: 0, kn: 0, kc: 0, ln: 0, lc: 0 }), bad = R.days.filter(o => o.ac !== o.bc || o.kn || o.ln).length;
-    const drow = (o, lab, b) => `<tr${b ? ' style="font-weight:700"' : ''}><td>${lab}</td><td class="r">${o.an.toLocaleString()}</td><td class="r">${rcRM(o.ac)}</td><td class="r">${o.bn.toLocaleString()}</td><td class="r">${rcRM(o.bc)}</td><td class="r ${o.bc !== o.ac ? 'bad' : ''}">${rcRM(o.bc - o.ac)}</td><td class="r">${o.kn ? o.kn + ' · ' + rcRM(o.kc) : ''}</td><td class="r">${o.ln ? o.ln + ' · ' + rcRM(o.lc) : ''}</td><td>${o.ac === o.bc && !o.kn && !o.ln ? '<span class="pill okp">TALLY</span>' : '<span class="pill warnp">DIFFERENCE</span>'}</td></tr>`;
-    h += `<details style="margin-top:10px"${R.days.length <= 16 ? ' open' : ''}><summary><b>Day by day</b> — ${R.days.length} days, ${bad ? `<span class="bad">${bad} with a difference</span>` : 'all tally'}</summary><div class="scroll"><table class="t dense"><tr><th>Date</th><th class="r">${nA} txn</th><th class="r">${nA} RM</th><th class="r">${nB} txn</th><th class="r">${nB} RM</th><th class="r">Difference</th><th class="r">Short</th><th class="r">Extra</th><th>Status</th></tr>${drow(T0, 'TOTAL', 1)}${R.days.map(o => drow(o, o.d === '—' ? 'no date' : rcDmy(o.d))).join('')}</table></div></details>`;
+    const T0 = R.days.reduce((x, o) => { ['an', 'ac', 'bn', 'bc', 'kn', 'kc', 'ln', 'lc', 'on', 'oc'].forEach(k => x[k] += o[k] || 0); return x; }, { an: 0, ac: 0, bn: 0, bc: 0, kn: 0, kc: 0, ln: 0, lc: 0, on: 0, oc: 0 }), oth = T0.on > 0, bad = R.days.filter(o => o.ac !== o.bc || o.kn || o.ln).length;
+    const drow = (o, lab, b) => `<tr${b ? ' style="font-weight:700"' : ''}><td>${lab}</td><td class="r">${o.an.toLocaleString()}</td><td class="r">${rcRM(o.ac)}</td><td class="r">${o.bn.toLocaleString()}</td><td class="r">${rcRM(o.bc)}</td><td class="r ${o.bc !== o.ac ? 'bad' : ''}">${rcRM(o.bc - o.ac)}</td>${oth ? `<td class="r">${rcRM(o.oc || 0)}</td><td class="r">${rcRM(o.ac - (o.oc || 0))}</td>` : ''}<td class="r">${o.kn - (o.on || 0) ? (o.kn - (o.on || 0)) + ' · ' + rcRM(o.kc - (o.oc || 0)) : ''}</td><td class="r">${o.ln ? o.ln + ' · ' + rcRM(o.lc) : ''}</td><td>${o.ac === o.bc && !o.kn && !o.ln ? '<span class="pill okp">TALLY</span>' : '<span class="pill warnp">DIFFERENCE</span>'}</td></tr>`;
+    h += `<details style="margin-top:10px"${R.days.length <= 16 ? ' open' : ''}><summary><b>Day by day</b> — ${R.days.length} days, ${bad ? `<span class="bad">${bad} with a difference</span>` : 'all tally'}</summary><div class="scroll"><table class="t dense"><tr><th>Date</th><th class="r">${nA} txn</th><th class="r">${nA} RM</th><th class="r">${nB} txn</th><th class="r">${nB} RM</th><th class="r">Difference</th>${oth ? `<th class="r">Other card type RM</th><th class="r">${nA} less other cards</th>` : ''}<th class="r">Short</th><th class="r">Extra</th><th>Status</th></tr>${drow(T0, 'TOTAL', 1)}${R.days.map(o => drow(o, o.d === '—' ? 'no date' : rcDmy(o.d))).join('')}</table></div></details>`;
     const pf = {}; [['A', R.A], ['B', R.B]].forEach(([sd, L0]) => L0.forEach(x => { const k = sd + '|' + x.t.file + ' · ' + x.t.sheet; const q = pf[k] = pf[k] || [0, 0, 0, 0]; q[0]++; q[1] += x.c; if (!x.u) { q[2]++; q[3] += x.c; } }));
     h += `<details><summary><b>Per file</b> — what each file adds and what in it is still open</summary><table class="t dense"><tr><th>Side</th><th>File · sheet</th><th class="r">Rows</th><th class="r">RM</th><th class="r">Open</th><th class="r">Open RM</th></tr>${Object.entries(pf).map(([k, q]) => `<tr><td>${k[0] === 'A' ? nA : nB}</td><td>${esc(k.slice(2))}</td><td class="r">${q[0].toLocaleString()}</td><td class="r">${rcRM(q[1])}</td><td class="r ${q[2] ? 'bad' : ''}">${q[2] || ''}</td><td class="r ${q[2] ? 'bad' : ''}">${q[2] ? rcRM(q[3]) : ''}</td></tr>`).join('')}</table></details>`;
     // 4 · how to match, folded: one line, the rest on demand
@@ -9125,7 +9172,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.34';
+const SE_VER = 'v1.35';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
