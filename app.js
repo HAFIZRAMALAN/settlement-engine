@@ -7270,13 +7270,13 @@ const RC_SYN = { QR: ['QR', 'DUITNOW', 'DNQR', 'REVPAY', 'REVENUE SOLUTION'], WA
 function rcKind(T, c) { const v = rcColVals(T, c, 3000).filter(x => x !== '' && x != null); if (!v.length) return { n: 0 };
   const day = v.filter(x => rcDay(x)).length / v.length, num = v.filter(x => rcCents(x) != null).length / v.length, dec = v.filter(x => typeof x === 'number' ? x % 1 !== 0 : /\.\d\d$/.test(String(x))).length / v.length;
   const nz = v.filter(x => rcCents(x)).length / v.length, keys = v.map(rcKey).filter(Boolean), uniq = new Set(keys).size / Math.max(1, keys.length), long = keys.filter(k => k.length >= 5).length / Math.max(1, keys.length);
-  return { day, num, dec, uniq, long, nz, dn: new Set(v.map(x => x instanceof Date ? x.getTime() : String(x))).size, n: v.length }; }
+  return { idn: v.filter(x => typeof x === 'string' ? /^0\d{3,}$|^\d{9,}$/.test(x.trim()) : Number.isInteger(x) && x >= 1e8).length / v.length, day, num, dec, uniq, long, nz, dn: new Set(v.map(x => x instanceof Date ? x.getTime() : String(x))).size, n: v.length }; }
 function rcSources() {
   const M = new Map(); RC.pool.forEach(f => f.tables.forEach(t => { const k = rcLaySig(t); if (!M.has(k)) M.set(k, { sig: k, T: [], files: [] }); const S0 = M.get(k); S0.T.push(t); if (!S0.files.includes(f.name)) S0.files.push(f.name); }));
   return [...M.values()].map((S0, i) => { if (S0.cat) return S0; const T = S0.T, head = T[0].head, K = Object.fromEntries(head.map(c => [c, rcKind(T, c)])), nrow = T.reduce((x, t) => x + t.rows.length, 0);
     const hint = (re, L) => L.slice().sort((x, y) => (re.test(y) ? 1 : 0) - (re.test(x) ? 1 : 0));
     const dateC = hint(/date|time|tarikh/i, head.filter(c => K[c].day > 0.6 && K[c].dn > 1))[0] || '';
-    const amtC = hint(/amount|amt|total|credit|net|gross|price|rm|fare|payable/i, head.filter(c => K[c].num > 0.8 && K[c].day < 0.5 && K[c].nz > 0.3 && K[c].dn > 1))[0] || '';
+    const amtC = hint(/amount|amt|total|credit|net|gross|price|rm|fare|payable/i, head.filter(c => K[c].num > 0.8 && K[c].day < 0.5 && K[c].nz > 0.3 && K[c].idn < 0.5 && K[c].dn > 1))[0] || '';
     const refs = head.filter(c => K[c].n && K[c].day < 0.5 && K[c].uniq > 0.3 && K[c].long > 0.6 && K[c].dec < 0.2).sort((x, y) => K[y].uniq - K[x].uniq).slice(0, 3);
     const days = [...new Set(rcColVals(T, dateC).map(rcDay).filter(Boolean))].sort(), H = head.join(' ').toUpperCase();
     const total = amtC ? rcColVals(T, amtC).reduce((x, v) => x + (rcCents(v) || 0), 0) : 0;
@@ -7325,14 +7325,16 @@ function rcSide(side) {
   T.forEach(t => t.head.forEach(h => { if (!cols.includes(h)) cols.push(h); }));
   return { T, cols };
 }
-const rcColVals = (T, c, max) => { const out = []; for (const t of T) { const i = t.head.indexOf(c); if (i < 0) continue; for (const r of t.rows) { out.push(r.v[i]); if (max && out.length >= max) return out; } } return out; };
+// max → an even sample over all rows (the first 3,000 rows of a month file are often one single day)
+const rcColVals = (T, c, max) => { const n = T.reduce((x, t) => x + t.rows.length, 0), st = max && n > max ? n / max : 1, out = []; let k = 0, nx = 0;
+  for (const t of T) { const i = t.head.indexOf(c); if (i < 0) { k += t.rows.length; nx = Math.max(nx, k); continue; } for (const r of t.rows) { if (k++ >= nx) { out.push(r.v[i]); nx += st; } } } return out; };
 
 /* ---------- the engine's own judgement: which columns ---------- */
 function rcAuto(a, b) {
   const kind = (T, c) => { const v = rcColVals(T, c, 3000).filter(x => x !== '' && x != null); if (!v.length) return {};
     const day = v.filter(x => rcDay(x)).length / v.length, num = v.filter(x => rcCents(x) != null).length / v.length, dec = v.filter(x => typeof x === 'number' ? x % 1 !== 0 : /\.\d\d$/.test(String(x))).length / v.length;
     const nz = v.filter(x => rcCents(x)).length / v.length, tm = v.filter(x => rcTime(x) != null).length / v.length, keys = v.map(rcKey).filter(Boolean), uniq = new Set(keys).size / Math.max(1, keys.length), long = keys.filter(k => k.length >= 5).length / Math.max(1, keys.length);
-    return { day, num, dec, uniq, long, nz, tm, dn: new Set(v.map(x => x instanceof Date ? x.getTime() : String(x))).size, n: v.length }; };
+    return { idn: v.filter(x => typeof x === 'string' ? /^0\d{3,}$|^\d{9,}$/.test(x.trim()) : Number.isInteger(x) && x >= 1e8).length / v.length, day, num, dec, uniq, long, nz, tm, dn: new Set(v.map(x => x instanceof Date ? x.getTime() : String(x))).size, n: v.length }; };
   const KA = Object.fromEntries(a.cols.map(c => [c, kind(a.T, c)])), KB = Object.fromEntries(b.cols.map(c => [c, kind(b.T, c)]));
   const keyish = (K, c) => K[c].n && K[c].day < 0.5 && K[c].uniq > 0.02 && K[c].dec < 0.2 && !(K[c].num > 0.9 && K[c].long < 0.5);
   const setB = {}; b.cols.filter(c => keyish(KB, c)).forEach(c => setB[c] = new Set(rcColVals(b.T, c).map(rcKey).filter(Boolean)));
@@ -7343,7 +7345,7 @@ function rcAuto(a, b) {
   const key = best.hits >= Math.min(5, Math.max(1, Math.round(best.of * 0.02))) ? best : null;
   // amount / date: the pair that agrees most on rows matched by the key; otherwise by name
   const pick = (re, isAmt) => {
-    const ok = (K, c) => (isAmt ? K[c].num > 0.8 && K[c].day < 0.5 && K[c].nz > 0.3 : K[c].day > 0.6) && (K[c].dn > 1 || K[c].n < 2);   // a column with one value on every row (statement header copied down) is not it
+    const ok = (K, c) => (isAmt ? K[c].num > 0.8 && K[c].day < 0.5 && K[c].nz > 0.3 && K[c].idn < 0.5 && !(key && (c === key.keyA || c === key.keyB)) : K[c].day > 0.6) && (K[c].dn > 1 || K[c].n < 2);   // a column with one value on every row (statement header copied down) is not it
     const ca = a.cols.filter(c => ok(KA, c)), cb = b.cols.filter(c => ok(KB, c));
     const byName = L => L.slice().sort((x, y) => (re.test(y) ? 1 : 0) - (re.test(x) ? 1 : 0))[0] || '';
     if (!key || !ca.length || !cb.length) return [byName(ca), byName(cb)];
@@ -7391,13 +7393,15 @@ function rcMatch(a, b, m) {
   const lay = (t, side) => (m.lays || []).find(l => l.side === side && l.sig === rcLaySig(t)) || { key: m['key' + side], amt: m['amt' + side], date: m['date' + side] };
   const keyed = side => !!m['key' + side] || (m.lays || []).some(l => l.side === side && l.key);
   const use = (t, side) => !keyed(side) || (lay(t, side).key && t.head.includes(lay(t, side).key));
-  const RF = /REFUND|VOID|REVERS|CHARGEBACK|CANCEL|BATAL/i;
+  const RF = /REFUND|VOID|REVERS|CHARGEBACK|CANCEL|BATAL/i, zero = { A: [0], B: [0] };
+  const binOf = v => { const s = String(v == null ? '' : v).replace(/\s/g, ''), q = /^(\d{6})[*_xX•#]{2,}\d{4}$/.exec(s); return q ? q[1] : ''; };
   const rowsOf = (s, side) => s.T.filter(t => use(t, side)).flatMap(t => { const L = lay(t, side), ik = t.head.indexOf(L.key), ia = t.head.indexOf(L.amt), id = t.head.indexOf(L.date);
     const f = (RC[side].flt || '').trim().toUpperCase(), ok = r => !f || r.v.some(x => x != null && String(x instanceof Date ? '' : x).toUpperCase().includes(f));
-    return t.rows.filter(ok).map(r => { const sc = ia >= 0 ? rcCents(r.v[ia]) : null; let c = sc; if (c != null && m.abs) c = Math.abs(c);
+    const ic = t.head.findIndex(h => /card/i.test(h));
+    return t.rows.filter(ok).filter(r => { if (m.zero === false || ia < 0 || rcCents(r.v[ia]) !== 0) return true; zero[side][0]++; return false; }).map(r => { const sc = ia >= 0 ? rcCents(r.v[ia]) : null; let c = sc; if (c != null && m.abs) c = Math.abs(c);
       const k = ik >= 0 ? rcKey(r.v[ik]) : '';
       return { side, t, r, k: k && m.comp ? k + '#' + c : k, ref: k, c: c || 0, sc: sc || 0, d: id >= 0 ? rcDay(r.v[id]) : '', s: id >= 0 && m.tol ? rcTime(r.v[id]) : null,
-        rf: (sc || 0) < 0 || r.v.some(x => typeof x === 'string' && RF.test(x)) }; }); });
+        rf: (sc || 0) < 0 || r.v.some(x => typeof x === 'string' && RF.test(x)), bin: ic >= 0 ? binOf(r.v[ic]) : '' }; }); });
   const A = rowsOf(a, 'A'), B = rowsOf(b, 'B');
   // one side is a daily lump (bank credit, payout) and there is no reference: compare day totals, B moved by its day offset
   const lump = m.lump === true || (m.lump !== false && !keyed('A') && !keyed('B') && A.length && B.length && (A.length >= 5 * B.length || B.length >= 5 * A.length));
@@ -7425,8 +7429,11 @@ function rcMatch(a, b, m) {
   const near = (x, L) => { let best = null, bd = Infinity; for (const z of L) { if (z.u) continue;
     if (tol) { if (x.s == null || z.s == null) continue; const dd = Math.abs(z.s - x.s); if (dd <= tol && dd < bd) { bd = dd; best = z; } }
     else { const dd = z.d === x.d ? 0 : 1; if (dd < bd) { bd = dd; best = z; if (!dd) break; } } } return best; };
+  // 0 ONE-TO-MANY: a reference once on one side and several times on the other with the same total (one card payment = several tickets)
+  if (m.group !== false) { const by = L => { const o = new Map(); L.forEach(x => { if (!x.ref) return; const g = o.get(x.ref); g ? g.push(x) : o.set(x.ref, [x]); }); return o; }, GB0 = by(B), s = L => L.reduce((t, x) => t + x.sc, 0);
+    by(A).forEach((LA, ref) => { const LB = GB0.get(ref); if (!LB || (LA.length > 1) === (LB.length > 1)) return; if (s(LA) === s(LB) || within({ c: s(LA) }, { c: s(LB) })) { LA.forEach(x => x.u = 4); LB.forEach(y => y.u = 4); grp.push({ ref, A: LA, B: LB }); } }); }
   // 1 REF
-  A.forEach(x => { if (!x.k) return; const L = idx.get(x.k); const y = L && near(x, L); if (y) pairUp(x, y, 1); });
+  A.forEach(x => { if (!x.k || x.u) return; const L = idx.get(x.k); const y = L && near(x, L); if (y) pairUp(x, y, 1); });
   // 1b same reference left once on each side (or within the amount tolerance) — a different amount is an amount difference, not KURANG + LEBIH
   { const byRef = L => { const o = new Map(); L.forEach(x => { if (x.u || !x.ref) return; const g = o.get(x.ref); g ? g.push(x) : o.set(x.ref, [x]); }); return o; }, RA = byRef(A), RB = byRef(B);
     RA.forEach((LA, ref) => { const LB = RB.get(ref); if (!LB) return;
@@ -7454,7 +7461,7 @@ function rcMatch(a, b, m) {
     const dn = d => d ? Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 864e5 : null;
     A.forEach(x => { if (x.u || !x.c) return; const L = pool.get(x.c); if (!L) return; let best = null, bd = Infinity; for (const y of L) { if (y.u) continue; const dd = x.d && y.d ? Math.abs(dn(x.d) - dn(y.d)) : (x.d || y.d ? Infinity : 0); if (dd <= win && dd < bd) { bd = dd; best = y; if (!dd) break; } } if (best) { x.u = best.u = 2; fall.push([x, best]); } }); }
   const dk = x => tol ? x.k + '@' + x.s : x.k, cnt = L => L.reduce((o, x) => { if (x.k && !x.bf) o[dk(x)] = (o[dk(x)] || 0) + 1; return o; }, {}), ca = cnt(A), cb = cnt(B);
-  const dup = [...A.filter(x => x.k && !x.bf && ca[dk(x)] > 1).map(x => ['A', x]), ...B.filter(x => x.k && !x.bf && cb[dk(x)] > 1).map(x => ['B', x])];
+  const dup = [...A.filter(x => x.k && !x.bf && x.u !== 4 && ca[dk(x)] > 1).map(x => ['A', x]), ...B.filter(x => x.k && !x.bf && x.u !== 4 && cb[dk(x)] > 1).map(x => ['B', x])];
   // a row just outside the period that found no partner is not compared after all
   [...A, ...B].forEach(x => { if (x.buf && !x.u) { const o = out[x.side][from && x.d < from ? 'pre' : 'post']; o[0]++; o[1] += x.c; } });
   const inR = x => !x.buf || x.u;
@@ -7462,9 +7469,12 @@ function rcMatch(a, b, m) {
   // reason and age of every open item
   const dd = L => L.filter(x => !x.bf && x.d).map(x => x.d).sort(), dA = dd(A), dB = dd(B), last = [dA[dA.length - 1] || '', dB[dB.length - 1] || ''].sort()[1];
   const nA = RC.A.name || 'A', nB = RC.B.name || 'B', dupSet = new Set(dup.map(p => p[1]));
+  const bins = { A: new Set(A.map(x => x.bin).filter(Boolean)), B: new Set(B.map(x => x.bin).filter(Boolean)) };
   const why = (x, side) => { const o = side === 'A' ? dB : dA, on = side === 'A' ? nB : nA;
     if (x.bf) return `Brought forward from ${rcDmy(x.bf.at || '') || 'last run'} — still open`;
     if (x.rf) return 'Refund / void / reversal';
+    // card number prefix (BIN) never seen on the other side: another card scheme, settled in another file (a ticket split over several rows is not a duplicate)
+    if (x.bin && bins[side === 'A' ? 'B' : 'A'].size && !bins[side === 'A' ? 'B' : 'A'].has(x.bin)) return `Card type not in ${on} — another scheme's settlement file`;
     if (dupSet.has(x)) return 'Duplicate reference';
     if (x.d && o.length && x.d > o[o.length - 1]) return `After ${on}'s last day (${rcDmy(o[o.length - 1])}) — expect it in the next ${on} file`;
     if (x.d && o.length && x.d < o[0]) return `Before ${on}'s first day (${rcDmy(o[0])}) — previous period`;
@@ -7476,7 +7486,7 @@ function rcMatch(a, b, m) {
   A.forEach(x => { if (x.bf || !inR(x)) return; const o = D(x.d); o.an++; o.ac += x.c; }); B.forEach(y => { if (y.bf || !inR(y)) return; const o = D(y.d); o.bn++; o.bc += y.c; });
   kur.forEach(x => { if (x.bf) return; const o = D(x.d); o.kn++; o.kc += x.c; }); leb.forEach(y => { if (y.bf) return; const o = D(y.d); o.ln++; o.lc += y.c; });
   const skip = [...a.T.filter(t => !use(t, 'A')).map(t => `${t.file} (sheet ${t.sheet}, ${t.rows.length} rows)`), ...b.T.filter(t => !use(t, 'B')).map(t => `${t.file} (sheet ${t.sheet}, ${t.rows.length} rows)`)];
-  return { per: { mode: pmode, from, to, a0, a1, b0, b1, out }, skip, A: A.filter(x => !x.bf && inR(x)), B: B.filter(y => !y.bf && inR(y)), mt, amt, tolL, cross, fz, grp, net0, fall, dup, kur, leb, cleared, last, days: Object.values(days).sort((p, q) => p.d < q.d ? -1 : 1) };
+  return { per: { mode: pmode, from, to, a0, a1, b0, b1, out, zero: { A: zero.A[0], B: zero.B[0] } }, skip, A: A.filter(x => !x.bf && inR(x)), B: B.filter(y => !y.bf && inR(y)), mt, amt, tolL, cross, fz, grp, net0, fall, dup, kur, leb, cleared, last, days: Object.values(days).sort((p, q) => p.d < q.d ? -1 : 1) };
 }
 const rcShift = (d, n) => { if (!d || !n) return d; const t = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)); return t.toISOString().slice(0, 10); };
 function rcLump(a, b, A, B, m) {
@@ -7525,6 +7535,7 @@ function rcOutText(R) {
   [['A', nA, P.a1], ['B', nB, P.b1]].forEach(([sd, n]) => { const o = P.out[sd];
     if (o.pre[0]) L.push(`${n}: ${o.pre[0].toLocaleString()} rows (RM ${rcRM(o.pre[1])}) before ${rcDmy(P.from)}`);
     if (o.post[0]) L.push(`${n}: ${o.post[0].toLocaleString()} rows (RM ${rcRM(o.post[1])}) after ${rcDmy(P.to)}`); });
+  [['A', nA], ['B', nB]].forEach(([sd, n]) => { const z = P.zero && P.zero[sd]; if (z) L.push(`${n}: ${z.toLocaleString()} rows of RM 0.00 left out (card check / tap rows)`); });
   if (!L.length) return '';
   const why = P.mode === 'common' ? ` — ${nA} has ${rcDmy(P.a0)}–${rcDmy(P.a1)}, ${nB} has ${rcDmy(P.b0)}–${rcDmy(P.b1)}; only the days in both are compared` : '';
   return L.join(' · ') + why;
@@ -7662,7 +7673,7 @@ EXT.render.R = function renderR() {
     const usedSig = new Set([...used].map(rcLaySig)), lays = (m.lays || []).map((l, i) => [l, i]).filter(([l]) => usedSig.has(l.sig));
     const one1 = lays.length ? lays.map(([l]) => `${l.side === 'A' ? nA : nB}: ${esc(l.key || '—')} · ${esc(l.amt || '—')} · ${esc(l.date || '—')}`).join(' | ') : `${esc(m.keyA || '—')} ↔ ${esc(m.keyB || '—')} · ${esc(m.amtA || '—')} ↔ ${esc(m.amtB || '—')} · ${esc(m.dateA || '—')} ↔ ${esc(m.dateB || '—')}`;
     const sel = (f, sd) => { const S1 = sd === 'A' ? a : b; return `<select class="in" data-act="rcm" data-f="${f}${sd}"><option value="">— none —</option>${S1.cols.map(c => `<option ${m[f + sd] === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`; };
-    const chk = (f, l) => `<label class="chk"><input type="checkbox" data-act="rcm" data-f="${f}" ${m[f] || (m[f] == null && (f === 'fuzzy' || f === 'group')) ? 'checked' : ''}> ${l}</label>`;
+    const chk = (f, l) => `<label class="chk"><input type="checkbox" data-act="rcm" data-f="${f}" ${m[f] || (m[f] == null && (f === 'fuzzy' || f === 'group' || f === 'zero')) ? 'checked' : ''}> ${l}</label>`;
     const LS = { A: rcLays(a), B: rcLays(b) }, cs = l => (LS[l.side].find(x => x.sig === l.sig) || { cols: [] }).cols, ls = (l, i, f) => `<select class="in" data-act="rcl" data-i="${i}" data-f="${f}"><option value="">— none —</option>${cs(l).map(c => `<option ${l[f] === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
     h += `<details class="card" style="margin-top:10px"><summary><b>How to match</b> <span class="pill">${RC.prof[m.sig] ? 'saved for these files' : 'chosen by the engine'}</span> <small class="muted">${one1}</small></summary>
     <div class="row"><label class="fld">Days compared<select class="in" data-act="rcm" data-f="per"><option value="common" ${(m.per || 'common') === 'common' ? 'selected' : ''}>only days both sides cover</option><option value="all" ${m.per === 'all' ? 'selected' : ''}>all rows</option><option value="custom" ${m.per === 'custom' ? 'selected' : ''}>from – to</option></select></label>${m.per === 'custom' ? `<label class="fld">From<input class="in" type="date" data-act="rcm" data-f="pf" value="${esc(m.pf || '')}"></label><label class="fld">To<input class="in" type="date" data-act="rcm" data-f="pt" value="${esc(m.pt || '')}"></label>` : ''}
@@ -7672,7 +7683,7 @@ EXT.render.R = function renderR() {
       : `<table class="t dense"><tr><th></th><th>${nA}</th><th>${nB}</th></tr><tr><td>Reference</td><td>${sel('key', 'A')}</td><td>${sel('key', 'B')}</td></tr><tr><td>Amount</td><td>${sel('amt', 'A')}</td><td>${sel('amt', 'B')}</td></tr><tr><td>Date</td><td>${sel('date', 'A')}</td><td>${sel('date', 'B')}</td></tr></table>`}
     <div class="row"><label class="fld">${nA} only rows containing<input class="in" data-act="rcflt" data-s="A" value="${esc(RC.A.flt || '')}" placeholder="all rows"></label><label class="fld">${nB} only rows containing<input class="in" data-act="rcflt" data-s="B" value="${esc(RC.B.flt || '')}" placeholder="e.g. WAVPAY on a bank statement"></label></div>
     <div class="row"><label class="fld">Amount tolerance RM<input class="in" type="number" min="0" step="0.01" data-act="rcm" data-f="atol" value="${+m.atol || 0}" size="6"></label><label class="fld">or %<input class="in" type="number" min="0" step="0.01" data-act="rcm" data-f="apct" value="${+m.apct || 0}" size="5"></label><label class="fld">Date + amount ± days<input class="in" type="number" min="0" step="1" data-act="rcm" data-f="win" value="${+m.win || 0}" size="4"></label><label class="fld">Time tolerance (s)<input class="in" type="number" min="0" step="1" data-act="rcm" data-f="tol" value="${+m.tol || 0}" size="6"></label></div>
-    <div class="row">${chk('fuzzy', 'Reference almost the same (±3 characters)')}${chk('group', 'Groups / sale + refund')}${chk('comp', 'Reference + amount together')}${chk('abs', 'Ignore +/- sign')}${chk('fall', 'Match the rest by date + amount')}</div>
+    <div class="row">${chk('fuzzy', 'Reference almost the same (±3 characters)')}${chk('group', 'Groups / sale + refund')}${chk('comp', 'Reference + amount together')}${chk('abs', 'Ignore +/- sign')}${chk('fall', 'Match the rest by date + amount')}${chk('zero', 'Leave out RM 0.00 rows')}</div>
     <div class="row"><button class="btn" data-act="rcauto">Let the engine choose again</button></div></details>`;
   }
   const saved = Object.entries(RC.prof);
@@ -7683,7 +7694,7 @@ EXT.render.R = function renderR() {
 };
 (function () {
   if (typeof document === 'undefined' || !document.addEventListener) return;
-  const keep = () => { const m = RC.m; if (!m) return; RC.prof[m.sig] = { nameA: RC.A.name, nameB: RC.B.name, fltA: RC.A.flt, fltB: RC.B.flt, keyA: m.keyA, keyB: m.keyB, amtA: m.amtA, amtB: m.amtB, dateA: m.dateA, dateB: m.dateB, comp: m.comp, tol: +m.tol || 0, abs: m.abs, fall: m.fall, per: m.per || 'common', pf: m.pf || '', pt: m.pt || '', fuzzy: m.fuzzy !== false, group: m.group !== false, win: +m.win || 0, atol: +m.atol || 0, apct: +m.apct || 0, lump: m.lump, off: m.off, lays: m.lays || [] }; rcSave(); };
+  const keep = () => { const m = RC.m; if (!m) return; RC.prof[m.sig] = { nameA: RC.A.name, nameB: RC.B.name, fltA: RC.A.flt, fltB: RC.B.flt, keyA: m.keyA, keyB: m.keyB, amtA: m.amtA, amtB: m.amtB, dateA: m.dateA, dateB: m.dateB, comp: m.comp, tol: +m.tol || 0, abs: m.abs, fall: m.fall, per: m.per || 'common', pf: m.pf || '', pt: m.pt || '', fuzzy: m.fuzzy !== false, group: m.group !== false, zero: m.zero !== false, win: +m.win || 0, atol: +m.atol || 0, apct: +m.apct || 0, lump: m.lump, off: m.off, lays: m.lays || [] }; rcSave(); };
   document.addEventListener('change', e => { const t = e.target.closest('[data-act]'); if (!t || S.tab !== 'R') return; const a = t.dataset.act;
     if (a === 'rcfile') { rcAdd(t.dataset.s, [...t.files]); t.value = ''; }
     else if (a === 'rcpool') { rcPoolAdd([...t.files]); t.value = ''; }
@@ -9114,7 +9125,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.33';
+const SE_VER = 'v1.34';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
