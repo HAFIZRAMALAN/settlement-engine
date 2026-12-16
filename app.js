@@ -7320,26 +7320,18 @@ async function rcPoolAdd(files) {
 }
 const rcSrc = () => RC.srcCache || (RC.srcCache = rcSources());
 // step-by-step guide for anyone doing a reconciliation (on screen and printable)
-const RC_GUIDE = `<ol class="rcsteps" style="padding-left:22px;line-height:1.55;white-space:normal">
-<li><b>Get two sets of files.</b> <b>A</b> = what should be there (sales report, transaction listing from the system). <b>B</b> = what arrived (settlement report, master file, merchant statement, bank statement). Take every day you need — overlapping downloads are fine, the same row is counted once.</li>
-<li><b>Drop all of them in box 1</b> (xlsx, csv or a zip). The engine reads every sheet and lists what it found: transaction list, bank statement, day totals, period, rows and RM.</li>
-<li><b>Say what you reconcile</b> in box 2 — type <i>CIT</i>, <i>QR</i>, <i>WavPay</i>, <i>KLIA</i>… or click a topic button.</li>
-<li><b>Click Compare</b> on the first suggestion. Check the line “Comparing <b>A</b> with <b>B</b>”: the sales / listing must be A, the master / settlement / bank must be B. Wrong way round? Click <b>⇄ Swap</b>.</li>
-<li><b>Read the result.</b> <span class="pill okp">TALLY</span> = both sides agree to the sen — you are done. <span class="pill warnp">DIFFERENCE</span> = look at the Summary: it must say <b>every sen of the difference is explained</b>. If it says <i>not explained</i>, open <b>How to match</b> and check the reference / amount / date columns.</li>
-<li><b>Work the open items</b> (list SHORT = in A not in B, EXTRA = in B not in A), by reason:
-<table class="t dense"><tr><th>Reason</th><th>What to do</th></tr>
-<tr><td>Card type not in B</td><td>Normal — another scheme pays these (e.g. Visa / Mastercard via OCBC). Reconcile them with that scheme's file.</td></tr>
-<tr><td>Not in B — follow up</td><td>Paid by the customer but not settled. Ask the acquirer / bank with the reference and date.</td></tr>
-<tr><td>After B's last day</td><td>Not late yet — it comes in the next B file. Carry it forward.</td></tr>
-<tr><td>On B's last day — cut-off</td><td>Check the time: usually settled the next day.</td></tr>
-<tr><td>Before B's first day</td><td>Belongs to the previous period's reconciliation.</td></tr>
-<tr><td>Refund / void / reversal</td><td>Check that the refund was approved and is in the refund list.</td></tr>
-<tr><td>Duplicate reference</td><td>The same reference twice on one side: check for a double charge or a double download.</td></tr>
-<tr><td>Amount differs</td><td>Same transaction, different RM: fee, MDR or rounding? Set an amount tolerance in How to match if it is a fee.</td></tr></table>
-Write the status and a note on each line you have checked.</li>
-<li><b>Download ⬇ Excel.</b> Page 1 <b>RECONCILIATION</b> is the report: summary, by day, reasons, notes. Print it, sign <i>Prepared by</i>, pass it for <i>Checked</i> / <i>Approved</i>. The other sheets are the lists behind it.</li>
-<li><b>Next period:</b> click <b>↪ Carry open forward</b> before you leave. The open items come back next time and clear themselves when they arrive.</li></ol>
-<p class="hint" style="white-space:normal"><b>Example — KTMB Credit-in-Transit:</b> A = <i>Sales report</i> (Komuter · Payment Method Credit Card In Transit, from the KTMB system); B = <i>Credit-in-Transit Master</i> (Z:\KTM\OCBC Merchant\Credit in transit merchant statement). Type <i>CIT</i> → Compare. “Other card type” per day = the OCBC part; “A less other cards” = the MyDebit part that the master must cover.</p>`;
+// short step-by-step guide (on screen and printable)
+const RC_GUIDE = `<ol class="rcsteps" style="padding-left:22px;line-height:1.6;white-space:normal;margin:8px 0">
+<li><b>Drop all files</b> in box 1 — the sales / listing (A) and the master / settlement / bank (B).</li>
+<li><b>Type what</b> you reconcile (CIT, QR, WavPay…) and click <b>Compare</b>.</li>
+<li>Check: sales must be <b>A</b>, master / bank must be <b>B</b>. Wrong? <b>⇄ Swap</b>.</li>
+<li><span class="pill okp">TALLY</span> = done. <span class="pill warnp">DIFFERENCE</span> = read the reasons below the summary.</li>
+<li><b>⬇ Excel</b> → print page 1, sign. Before you leave: <b>↪ Carry open forward</b>.</li></ol>
+<table class="t dense"><tr><th>Reason</th><th>Do this</th></tr>
+<tr><td>Card type not in B</td><td>Normal — paid by another scheme (OCBC). Check in that file.</td></tr>
+<tr><td>Not in B</td><td>Ask the bank / acquirer.</td></tr>
+<tr><td>After B's last day</td><td>Wait for the next file.</td></tr>
+<tr><td>Amount differs</td><td>Fee / MDR / rounding?</td></tr></table>`;
 const RC_KIND = { transactions: 'Transaction list', bank: 'Bank statement', daily: 'Day totals', summary: 'Summary / pivot', other: 'Other table' };
 
 /* ---------- one side as columns ---------- */
@@ -7691,7 +7683,7 @@ EXT.render.R = function renderR() {
   const S = rcSrc(), F = rcFind(S, RC.q), sug = rcSuggest(F.length ? F : S), useful = S.filter(x => x.kind !== 'summary' && x.kind !== 'other');
   const topics = Object.keys(RC_SYN).filter(k => k !== 'BANK' && S.some(x => RC_SYN[k].some(y => x.text.includes(y))));
   const srow = x => `<tr><td><b>${esc(x.name)}</b>${x.files.length > 1 ? `<br><small class="muted">${esc(x.files.slice(0, 3).join(', '))}${x.files.length > 3 ? '…' : ''}</small>` : ''}</td><td>${RC_KIND[x.kind]}</td><td>${x.from ? `${rcDmy(x.from)} – ${rcDmy(x.to)}` : '—'}</td><td class="r">${x.nrow.toLocaleString()}</td><td class="r">${x.amtC ? rcRM(x.total) : '—'}</td><td class="muted">${esc(x.refs[0] || '')}</td><td><label class="chk" title="what should be there"><input type="checkbox" data-act="rcpick" data-s="A" data-v="${x.i}" ${RC.pickA.includes(x.i) ? 'checked' : ''}> A</label> <label class="chk" title="what arrived"><input type="checkbox" data-act="rcpick" data-s="B" data-v="${x.i}" ${RC.pickB.includes(x.i) ? 'checked' : ''}> B</label></td></tr>`;
-  let h = `<details class="card rcguide"${!RC.pool.length && !RC.guideShut ? ' open' : ''}><summary><b>How to reconcile — step by step</b> <small class="muted">for anyone, first time</small> <button class="btn sm" data-act="rcguideprint" style="float:right">🖨 Print steps</button></summary>${RC_GUIDE}</details>
+  let h = `<details class="card rcguide"${!RC.pool.length && !RC.guideShut ? ' open' : ''}><summary><b>How to reconcile</b> <small class="muted">5 steps</small> <button class="btn sm" data-act="rcguideprint" style="float:right">🖨 Print</button></summary>${RC_GUIDE}</details>
   <section class="card rcz" data-rcside="P"><h3>1 · Drop every file <small class="muted">listings, settlements, master summaries, bank statements — xlsx · csv · zip</small></h3>
     <div class="row"><label class="btn pri">Choose files<input type="file" multiple hidden data-act="rcpool" accept=".xlsx,.xlsm,.csv,.txt,.zip"></label><span class="muted">or drop them anywhere on this page</span>${RC.pool.length ? `<button class="btn sm" data-act="rcpoolclr">Clear all</button>` : ''}</div>
     ${RC.pool.length ? `<p class="muted" style="white-space:normal">${RC.pool.map((f, i) => `<span class="mlc">${esc(f.name)}<button class="mlx" data-act="rcpooldel" data-v="${i}" title="Remove">×</button></span>`).join(' ')}</p>` : ''}</section>`;
@@ -9196,7 +9188,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.36';
+const SE_VER = 'v1.37';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
@@ -9402,6 +9394,16 @@ document.addEventListener('change', async e => {
   p.hint.clamp:not(.open):hover{color:var(--ink)}
   @media(max-width:1000px){#tabs .gbody,#tabs .gbody.closed{display:contents}}`;
   document.head.appendChild(st);
+})();
+/* every <details> fold remembers open / closed (a screen re-draw used to snap it back to its default) */
+(function () {
+  let D = {}; try { D = JSON.parse(localStorage.getItem('se.det') || '{}'); } catch (e) { }
+  const key = d => { const s = d.querySelector(':scope > summary'); return s ? (S.tab || '') + '|' + s.textContent.replace(/[\d.,]+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 60) : ''; };
+  let busy = false;
+  document.addEventListener('toggle', e => { const d = e.target; if (busy || !(d instanceof HTMLDetailsElement)) return; const k = key(d); if (!k) return; D[k] = d.open; try { localStorage.setItem('se.det', JSON.stringify(D)); } catch (x) { } }, true);
+  const apply = () => { busy = true; document.querySelectorAll('#panel details').forEach(d => { const k = key(d); if (k in D && d.open !== D[k]) d.open = D[k]; }); setTimeout(() => { busy = false; }, 0); };
+  const go = () => { const p = document.getElementById('panel'); if (!p) return setTimeout(go, 200); new MutationObserver(apply).observe(p, { childList: true, subtree: true }); apply(); };
+  go();
 })();
 
 
