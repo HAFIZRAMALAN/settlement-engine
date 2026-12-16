@@ -9064,7 +9064,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.31';
+const SE_VER = 'v1.32';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
