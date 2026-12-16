@@ -2045,7 +2045,7 @@ async function ingestKlia(file, wb, chip) {
     chip.kind = 'KLIA · ALM Integration'; chip.ok = true; chip.date = P.rng.tag; chip.note = rows.length + ' trip'; return chip;
   }
   let company = ''; for (let c = 1; c <= 10 && !company; c++) if (/^company\s*:/i.test(clean(kv(ws.getCell(5, c))))) for (let d = c + 1; d <= c + 6 && !company; d++) { const x = clean(kv(ws.getCell(5, d))); if (x && !/^company\s*:/i.test(x)) company = x; }
-  if (!company) { chip.module = 'K'; chip.kind = 'KLIA'; chip.note = 'This is not a system raw file (no "Company :") — output/complete files do not need to be uploaded'; chip.warn = true; return chip; }
+  if (!company) { if (await kLoanFromReport(file, ws, chip)) return chip; chip.module = 'K'; chip.kind = 'KLIA'; chip.note = 'This is not a system raw file (no "Company :") — output/complete files do not need to be uploaded'; chip.warn = true; return chip; }
   let dateText = ''; for (let r = 5; r <= 9 && !dateText; r++) for (let c = 1; c <= 12; c++) { const v = kv(ws.getCell(r, c)); if (typeof v === 'string' && /\d{2} \w{3} \d{4} .*-.*\d{4}/.test(v)) { dateText = v; break; } }
   const rng = kRange(dateText);
   if (!rng) { chip.kind = 'KLIA'; chip.note = 'Report date not found'; chip.warn = true; return chip; }
@@ -2083,6 +2083,40 @@ async function ingestKlia(file, wb, chip) {
   if (!kOp(company)) { S.setK.ops.push({ code: company, label: company, rc: '', mode: 'formula', loan: { type: 'none' } }); await DB.set('setK', S.setK); toast(`New KLIA operator: ${company} — check the settings in the KLIA tab`); }
   chip.kind = 'KLIA · ' + (inbound ? 'Inbound ' : '') + kOp(company).label; chip.ok = true; chip.date = rng.tag; chip.note = trips.length + ' trip';
   return chip;
+}
+// A finished OPERATOR SETTLEMENT REPORT (LABEL) <tag> [complete].xlsx → its loan block updates the loan settings (new / removed names,
+// RM per day, installment, loan amount, paid). Only the newest report per operator updates; Settings stay editable by hand.
+async function kLoanFromReport(file, ws, chip) {
+  const m = /OPERATOR SETTLEMENT REPORT\s*\((.+?)\)\s*(\d{2}(?:-\d{2})?\d{6})/i.exec(file.name); if (!m) return false;
+  const op = S.setK.ops.find(o => norm(o.label) === norm(m[1]) || norm(o.code) === norm(m[1])); if (!op) return false;
+  const tag = m[2], tk = kTagKey(tag), d = /^(\d{2})(?:-(\d{2}))?(\d{2})(\d{4})$/.exec(tag), days = d && d[2] ? (+d[2] >= +d[1] ? +d[2] - +d[1] + 1 : new Date(+d[4], +d[3] - 1, 0).getDate() - +d[1] + 1 + +d[2]) : 1;
+  const txt = (r, c) => clean(String(kv(ws.getCell(r, c)) ?? '')), num = v => typeof v === 'number' ? v : parseFloat(String(v || '').replace(/,/g, ''));
+  let hdr = 0, upd = 0, cum = 0;
+  for (let r = 6; r <= ws.rowCount; r++) { const c = txt(r, 3), b = txt(r, 2); if (!hdr && /^name$/i.test(c) && /deduction/i.test(txt(r, 5))) hdr = r; if (/^update\s*:\s*loan installment/i.test(b)) upd = r; if (/^cumulative loan installment/i.test(b)) cum = r; }
+  const L = op.loan = op.loan || { type: 'none' }, was = JSON.stringify(L), note = [];
+  S.setK.loanSrc = S.setK.loanSrc || {};
+  const newer = !(S.setK.loanSrc[op.code] > tk);
+  if (hdr) {
+    const items = []; for (let r = hdr + 1; r <= ws.rowCount; r++) { const n = txt(r, 3); if (!n || /^total$/i.test(n)) break; const a = num(kv(ws.getCell(r, 6))); items.push([n, isNaN(a) ? 0 : a]); }
+    if (newer) { const old = new Set((L.items || []).map(x => norm(x[0]))), now = new Set(items.map(x => norm(x[0])));
+      const add = items.filter(x => !old.has(norm(x[0]))).map(x => x[0]), del = (L.items || []).filter(x => !now.has(norm(x[0]))).map(x => x[0]);
+      const amt = items.filter(x => { const o = (L.items || []).find(y => norm(y[0]) === norm(x[0])); return o && +o[1] !== +x[1]; }).map(x => `${x[0]} RM${x[1]}`);
+      if (add.length) note.push('new: ' + add.join(', ')); if (del.length) note.push('removed: ' + del.join(', ')); if (amt.length) note.push('RM/day: ' + amt.join(', '));
+      Object.assign(L, { type: 'list', items }); }
+  } else if (upd) {
+    const amt = Math.abs(num(kv(ws.getCell(upd, 19)))), cm = /([\d,.]+)\s*\/\s*([\d,.]+)/.exec(txt(cum, 4)), paid = cm ? num(cm[1]) : NaN, total = cm ? num(cm[2]) : NaN;
+    if (newer && !isNaN(amt)) { const per = kRound(amt / days);
+      if (L.type !== 'inst') Object.assign(L, { type: 'inst', hist: L.hist || {}, deficit: 0, cumDeficit: 0 });
+      if (+L.amount !== per) note.push(`installment RM${per}`); if (!isNaN(total) && +L.total !== total) note.push(`loan amount RM${kFmtAmt(total)}`);
+      L.amount = per; if (!isNaN(total)) L.total = total; if (!isNaN(paid)) { L.hist = L.hist || {}; L.hist[tag] = paid; L.paid = paid; }
+      L.deficit = num(kv(ws.getCell(upd + 1, 4))) || 0; L.cumDeficit = num(kv(ws.getCell(upd + 2, 4))) || 0; }
+  } else if (newer && L.type !== 'none') { note.push('no loan block in this report — loan left as is'); }
+  if (newer) S.setK.loanSrc[op.code] = tk;
+  if (JSON.stringify(L) !== was || newer) await DB.set('setK', S.setK);
+  chip.module = 'K'; chip.kind = 'KLIA · loan from report · ' + op.label; chip.date = tag; chip.ok = true;
+  chip.note = !newer ? 'older than a report already read — settings not changed' : note.length ? note.join(' · ') : 'loan settings already match';
+  if (newer && note.length) toast(`KLIA loan ${op.label}: ${note.join(' · ')}`);
+  return true;
 }
 function kRangeOf(a, b) { const t = `${pad(a.d)} ${'JanFebMarAprMayJunJulAugSepOctNovDec'.substr((a.m - 1) * 3, 3)} ${a.y}`; const r = kRange(t); if (b && dKey(b) !== dKey(a)) { const e = new Date(Date.UTC(b.y, b.m - 1, b.d + 1)); return kRange(`${t} 12:00:00 AM - ${pad(e.getUTCDate())} ${'JanFebMarAprMayJunJulAugSepOctNovDec'.substr(e.getUTCMonth() * 3, 3)} ${e.getUTCFullYear()} 12:00:00 AM`); } return r; }
 const kOp = code => S.setK.ops.find(o => o.code === code);
@@ -3119,7 +3153,14 @@ function renderChips() {
   $('#chips').innerHTML = S.files.map((f, i) => `<span class="chip ${f.ok ? (f.warn ? 'warn' : 'ok') : 'bad'}" title="${esc(f.note || '')}"><i>${f.ok ? (f.warn ? '⚠' : '✓') : '✕'}</i><b>${esc(f.kind)}</b><em>${esc(f.name)}</em>${f.date ? `<u>${esc(f.date)}</u>` : ''}<button data-act="rmchip" data-v="${i}" title="Remove">×</button></span>`).join('');
 }
 async function handleFiles(list) {
-  const files = Array.from(list); if (!files.length) return;
+  let files = Array.from(list); if (!files.length) return;
+  // a .zip (e.g. KLIA 15122026.zip with every day's reports) → the spreadsheets inside are read like dropped files
+  if (files.some(f => /\.zip$/i.test(f.name)) && typeof JSZip !== 'undefined') {
+    const out = []; for (const f of files) { if (!/\.zip$/i.test(f.name)) { out.push(f); continue; }
+      try { const z = await JSZip.loadAsync(await f.arrayBuffer()); for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.)/.test(p) || !/\.(xlsx|xlsm|xls|csv)$/i.test(p)) continue; out.push(new File([await e.async('blob')], p.split('/').pop())); } }
+      catch (e) { out.push(f); } }
+    files = out; if (!files.length) { toast('No spreadsheet inside the zip', 'bad'); return; }
+  }
   await busy('Reading files…', async () => {
     let i = 0, bad = 0; const bt = document.getElementById('busyTxt');
     if (S.tab === 'X' && EXT.customPre) EXT.customPre(files);
@@ -3500,11 +3541,17 @@ const pvNext = (o, n) => { const d = toUTC(o); d.setUTCDate(d.getUTCDate() + (n 
 const pvCut = (to, P) => PV.pm || pvMk(pvNext(to, P && P.lag));
 const pvYYMM = o => `${String(o.y).slice(2)}${pad(o.m)}`;
 const pvMonLbl = o => `${PV_MON[o.m - 1]}' ${String(o.y).slice(2)}`;
+// which account each charge goes to (bus terminals KT / MS) — editable in Codes → "Charges: contra or temporary"
+// default 16/12/2026 (user): only RFID + the daily terminal / pick-up / parking charges on contra; manual pick-up, manual trip, barrier gate, others on temporary control
+const PV_CHG0 = { term: 'contra', pick: 'contra', park: 'contra', rfid: 'contra', tos: 'temp', trip: 'temp', barrier: 'temp', other: 'temp' };
+const PV_CHG_LBL = { term: 'Terminal charges (daily)', pick: 'Pick up charges (daily)', park: 'Parking charges (daily)', rfid: 'RFID charges', tos: 'Manual pick up charges (TOS)', trip: 'Manual trip', barrier: 'Compensation for barrier gate', other: 'Any other / new charge' };
+const pvChgAcc = (P, k) => pvCfg().chg[k] === 'contra' ? [P.contra, P.contraD] : [P.temp, P.tempD];
 function pvCfg() {
   if (!PV.cfg) PV.cfg = { p: {}, kops: {}, next: {} };
   const c = PV.cfg; Object.keys(PV_DEF).forEach(k => { const o = c.p[k] || {}, keep = {}; Object.keys(o).forEach(f => { if (!(o[f] === '' && PV_DEF[k][f])) keep[f] = o[f]; }); c.p[k] = { ...PV_DEF[k], ...keep }; });
   const tg = c.p['TANJUNG GEMOK']; if (tg && tg.temp === '325-TM14' && !c.tgFix) { tg.temp = '325-TM15'; tg.tempD = 'TEMPORARY CONTROL ACCOUNT [TANJUNG GEMOK]'; c.tgFix = 1; }   // old default
   c.kops = { ...PV_KOPS, ...(c.kops || {}) }; c.next = c.next || {};
+  c.chg = { ...PV_CHG0, ...(c.chg || {}) };
   return c;
 }
 const pvP = k => pvCfg().p[k] || PV_DEF[k];
@@ -3546,13 +3593,14 @@ function pvChargeLines(P, MS, name, vals, rc) {
   const d = lbl => MS ? `SALES [${rc}] - ${lbl}` : `${lbl} [${rc}]`;
   if (k === 'barrier') {
     const by = {}; vals.forEach(x => { if (x.v) by[x.co] = (by[x.co] || 0) + x.v; });
-    Object.keys(by).sort().forEach(co => out.push({ ...pvL(P.temp, d(`COMPENSATION FOR BARRIER GATE AT TERMINAL ${P.accD} (${co})`), by[co], P.tempD, 'adj'), why: 'Barrier gate → temporary control, per company (user 16/12/2026: only RFID on contra)' }));
+    const [ba, bd] = pvChgAcc(P, 'barrier');
+    Object.keys(by).sort().forEach(co => out.push({ ...pvL(ba, d(`COMPENSATION FOR BARRIER GATE AT TERMINAL ${P.accD} (${co})`), by[co], bd, 'adj'), why: 'Barrier gate → per company, account as set in Codes' }));
     return out;
   }
   if (!tot) return out;
   const lbl = k === 'rfid' ? `RFID${mon ? ' ' + mon : ''}` : k === 'tos' ? `MANUAL PICK UP CHARGES${mon ? ' ' + mon : ''}` : k === 'trip' ? `MANUAL TRIP${mon ? ' ' + mon : ''}` : pvChargeName(name).replace(/'\s+(\d\d)\b/, "'$1");
   // user 16/12/2026: only RFID goes to contra; manual pick-up, manual trip and every other deduction charge → temporary control (KT 325-TM05, MS 325-TM01)
-  const acc = k === 'rfid' ? P.contra : P.temp, accD = k === 'rfid' ? P.contraD : P.tempD;
+  const [acc, accD] = pvChgAcc(P, k);
   const x = { ...pvL(acc, d(lbl), tot, accD, 'adj'), why: { rfid: 'RFID → contra (61 of 72 past lines)', tos: 'Manual pick-up → temporary control (user 16/12/2026)', trip: 'Manual trip → temporary control', other: 'New charge type — posted to temporary control; check the account' }[k] };
   if (k === 'other') x.w = `"${name}" is a charge type not seen in past vouchers — posted to ${acc}, check it`;
   else if (tot > 0) x.w = `${lbl} is a refund (+${fmtC(tot)}) — past refunds of one operator's charge were posted to the temporary control account; check`;
@@ -3678,7 +3726,7 @@ function pvBusVoucher(s) {
   const rc = span(cur);
   if (cur.length) {
     lines.push(pvL(P.acc, `SALES [${rc}]`, sum(cur, r => r.sales), P.accD, 'sales'));
-    const ch = (lbl, v) => { if (v) lines.push(pvL(P.contra, MS ? (lbl === 'TERMINAL CHARGES' ? `TERMINAL CHARGES [${rc}]` : `SALES [${rc}] - ${lbl}`) : `${lbl} [${rc}]`, v, P.contraD, lbl === 'TERMINAL CHARGES' ? 'term' : lbl === 'PICK UP CHARGES' ? 'pick' : 'park')); };
+    const ch = (lbl, v) => { const [ca, cd] = pvChgAcc(P, lbl === 'TERMINAL CHARGES' ? 'term' : lbl === 'PICK UP CHARGES' ? 'pick' : 'park'); if (v) lines.push(pvL(ca, MS ? (lbl === 'TERMINAL CHARGES' ? `TERMINAL CHARGES [${rc}]` : `SALES [${rc}] - ${lbl}`) : `${lbl} [${rc}]`, v, cd, lbl === 'TERMINAL CHARGES' ? 'term' : lbl === 'PICK UP CHARGES' ? 'pick' : 'park')); };
     ch('TERMINAL CHARGES', sum(cur, r => r.term)); ch('PICK UP CHARGES', sum(cur, r => r.pick)); ch('PARKING CHARGES', sum(cur, r => r.park));
     s.adjNames.forEach((n, j) => pvChargeLines(P, MS, n, cur.map(r => ({ co: r.co, v: r.adj[j] || 0 })), rc).forEach(x => { lines.push(x); if (x.w) warn.push(x.w); }));
   }
@@ -4070,6 +4118,8 @@ function pvCodes() {
   const c = pvCfg(), f = [['label', 'Project'], ['series', 'Series'], ['payee', 'Pay To (DealWith)'], ['proj', 'Proj. No.'], ['acc', 'Sales acc.'], ['contra', 'Contra acc.'], ['temp', 'Temp. control acc.'], ['pm', 'Payment method'], ['by', 'Payment by'], ['bc', 'Bank charge']];
   return `<section class="card"><h3>Account codes per project</h3><p class="hint">Defaults come from your posted vouchers (Import CashBook history and AutoCount). Empty = not found in your files — fill it before importing.</p>
   <div class="scroll"><table class="t dense"><tr>${f.map(x => `<th>${x[1]}</th>`).join('')}<th>Loan acc.</th></tr>${Object.keys(c.p).map(k => `<tr>${f.map(([fk]) => fk === 'label' ? `<td><b>${esc(c.p[k].label)}</b></td>` : `<td><input class="in${c.p[k][fk] === '' && fk !== 'bc' ? ' miss' : ''}" data-act="pvcf" data-p="${esc(k)}" data-f="${fk}" value="${esc(c.p[k][fk])}" size="${fk === 'payee' ? 30 : fk === 'bc' ? 5 : 11}"></td>`).join('')}<td>${k === 'KLIA' ? `<input class="in" data-act="pvcf" data-p="KLIA" data-f="loan" value="${esc(c.p.KLIA.loan)}" size="9">` : ''}</td></tr>`).join('')}</table></div></section>
+  <section class="card"><h3>Charges: contra or temporary control</h3><p class="hint">Bus terminals (KT, MS). Contra = 326-… · Temporary = 325-TM… of the project above. Applies to vouchers made after the change.</p>
+  <table class="t dense">${Object.keys(PV_CHG0).map(k => `<tr><td>${PV_CHG_LBL[k]}</td><td><select class="in" data-act="pvchgacc" data-k="${k}"><option value="contra" ${c.chg[k] === 'contra' ? 'selected' : ''}>Contra (326-…)</option><option value="temp" ${c.chg[k] === 'temp' ? 'selected' : ''}>Temporary control (325-TM…)</option></select></td></tr>`).join('')}</table></section>
   <section class="card"><h3>Posting rules (taken from your posted vouchers)</h3><table class="t dense"><tr><th>Item on the settlement</th><th>Account</th><th>Description</th><th>Evidence</th></tr>
   <tr><td>Sales (current-month days)</td><td>Sales acc. (325-MS01 / 325-KT01 …)</td><td>SALES [range]</td><td>all vouchers</td></tr>
   <tr><td>Terminal / pick-up / parking</td><td>Contra (326-…)</td><td>MS: TERMINAL CHARGES [..] · SALES [..] - PICK UP CHARGES · KT: PICK UP CHARGES [..]</td><td>MSM2TPV / M1TPV 2611</td></tr>
@@ -4171,6 +4221,7 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
       else if (f === 'code') { const v = val.toUpperCase().replace(/\s+/g, ''); if (!v || v === t.dataset.s) delete o.code; else o.code = v; }
       pvSave(); }
     else if (a === 'pvnext') { const v = t.value === '' ? null : Math.max(1, Math.floor(+t.value)); if (v == null) delete pvCfg().next[t.dataset.v]; else pvCfg().next[t.dataset.v] = v; pvSave(); }
+    else if (a === 'pvchgacc') { pvCfg().chg[t.dataset.k] = t.value; pvSave(); }
     else if (a === 'pvcf') { const p = pvCfg().p[t.dataset.p]; p[t.dataset.f] = t.dataset.f === 'bc' ? (num(t.value) || 0) : t.value.trim(); pvSave(); }
     else if (a === 'pvkop') { pvCfg().kops[t.dataset.o] = t.value.trim(); pvSave(); }
     else return;
@@ -5798,6 +5849,10 @@ function mlManEmail(id, t, base, k, g) {
 const ML_WAW_SHEET = { 'SBSF': ['Wawasan', 'SBSF sales included under SBST'], 'SBST': ['Wawasan Sutera', 'SBST sales included under SBSF'], 'TNG': ['Wawasan', 'Invalid TNGO sales due to Invalid Sales'], 'TNG SUTERA': ['Wawasan Sutera', 'Invalid TNGO sales due to unknown Terminal ID and Terminal Batch No'] };
 const ML_WAW_SUBJ = 'Sales Report MYBUS SBST & MY30 - Wawasan and Wawasan Sutera ({FROM} - {TO})';
 const ML_WAW_BODY = 'Dear Sir/Madam,\n\nPlease find attached the sales report for MYBUS SBST & MY30 covering the period from {FROM} – {TO} for Wawasan and Wawasan Sutera.\n\n{DISC}Kindly let us know if you require any further information or clarification.\n\nThank you.';
+// editable in Edit template · SBST (Wawasan subject / wording / sheet list): one line per sheet "SHEET | Heading | Reason"
+ML_TPL0.SBST.wsubj = ML_WAW_SUBJ; ML_TPL0.SBST.wbody = ML_WAW_BODY;
+ML_TPL0.SBST.wsheets = Object.entries(ML_WAW_SHEET).map(([k, [h, r]]) => `${k} | ${h} | ${r}`).join('\n');
+const mlWawMap = t => Object.fromEntries(String(t.wsheets || '').split(/\n+/).map(l => l.split('|').map(x => x.trim())).filter(x => x[0]).map(([k, h, r]) => [k.toUpperCase(), [h || k, r || k]]));
 async function mlWawRead(a) {
   const wb = new ExcelJS.Workbook(); await wb.xlsx.load(a.buf.slice(0)); const out = [];
   wb.worksheets.forEach(ws => {
@@ -5813,20 +5868,20 @@ async function mlWawRead(a) {
   return out;
 }
 function mlWawEmail(base, t, k, g) {
-  const err = [], xs = g.att.filter(a => a.waw), V0 = mlTokens('SBST');
+  const err = [], xs = g.att.filter(a => a.waw), V0 = mlTokens('SBST'), MAP = mlWawMap(t);
   if (xs.length > 1) err.push(`${xs.length} REPORT EMAIL WAWASAN files attached — keep one`);
   const L = xs.length ? xs[xs.length - 1].wd : null; let disc = '';
   if (xs.length && !L) err.push('REPORT EMAIL WAWASAN: could not read the Excel file');
   if (L) {
     if (!L.length) err.push('REPORT EMAIL WAWASAN: no sheet with a Price column');
-    const parts = L.map((x, i) => { const m = ML_WAW_SHEET[x.sheet.toUpperCase()];
-      if (!m) err.push(`REPORT EMAIL WAWASAN: sheet “${x.sheet}” is new — check its heading and reason in the wording`);
+    const parts = L.map((x, i) => { const m = MAP[x.sheet.toUpperCase()];
+      if (!m) err.push(`REPORT EMAIL WAWASAN: sheet “${x.sheet}” is not in the sheet list — add it in Edit template (SHEET | Heading | Reason)`);
       if (x.bad) err.push(`REPORT EMAIL WAWASAN: sheet “${x.sheet}” has ${x.bad} row(s) with no Price`);
       return `Sheet ${i + 1} – ${m ? m[0] : x.sheet}\nReason: ${m ? m[1] : x.sheet}\nAmount Involved: RM ${fmtC(x.sen)}`; });
     disc = 'As per discussion with the IT Team, please refer to the attached sheets for the discrepancies/adjustments identified, together with the respective reasons and amounts as follows:\n\n' + parts.join('\n\n') + '\n\n';
   }
   const att = g.att.slice().sort((a, b) => (a.waw ? 1 : 0) - (b.waw ? 1 : 0));
-  return { ...base, key: 'SBST:' + k, title: g.title + ' · Wawasan and Wawasan Sutera', to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject: mlFill(ML_WAW_SUBJ, V0), text: mlFill(ML_WAW_BODY, { ...V0, DISC: disc }), att, unknownOp: !g.to.length ? g.raw : null, per: 'cash', manErr: err,
+  return { ...base, key: 'SBST:' + k, title: g.title + ' · Wawasan and Wawasan Sutera', to: g.to.length ? g.to : [{ name: g.raw || '?', email: '' }], subject: mlFill(t.wsubj || ML_WAW_SUBJ, V0), text: mlFill(t.wbody || ML_WAW_BODY, { ...V0, DISC: disc }), att, unknownOp: !g.to.length ? g.raw : null, per: 'cash', manErr: err,
     need: [['^SBST', 'SBST MY30 Wawasan Sutera ….pdf'], ['REPORT EMAIL WAWASAN', 'REPORT EMAIL WAWASAN ….xlsx (discrepancy sheets)']] };
 }
 // operator name from a CASHLESS / SBST file → directory code
@@ -6167,6 +6222,7 @@ function mlTplEditor(id) {
   <label class="mlrow"><span>Subject</span><input class="in" data-act="mltpl" data-id="${id}" data-f="subject" value="${esc(t.subject)}"></label>
   <label class="mlrow"><span>${id === 'KLIA' ? 'Wording<small>debit advice attached (e.g. ALM)</small>' : 'Wording'}</span>${ta('body', 14)}</label>
   ${id === 'KLIA' ? `<label class="mlrow"><span>Wording<small>bank sends the payment advice (e.g. EFX)</small></span>${ta('body2', 14)}</label>` : ''}
+  ${id === 'SBST' ? `<label class="mlrow"><span>Wawasan subject</span><input class="in" data-act="mltpl" data-id="${id}" data-f="wsubj" value="${esc(t.wsubj || '')}"></label><label class="mlrow"><span>Wawasan wording<small>{DISC} = the sheet list with reasons and amounts from REPORT EMAIL WAWASAN</small></span>${ta('wbody', 10)}</label><label class="mlrow"><span>Wawasan sheets<small>one per line: SHEET | Heading | Reason</small></span>${ta('wsheets', 5)}</label>` : ''}
   <label class="mlrow"><span>Signature</span><select class="in" data-act="mltpl" data-id="${id}" data-f="sig">${Object.keys(sigs).map(k => `<option value="${k}"${k === t.sig ? ' selected' : ''}>${esc((sigs[k].a + (sigs[k].b || '')).replace(/\s+/g, ' '))}</option>`).join('')}</select></label>
   <p class="hint">Blank line = new paragraph. Filled automatically: <code>{DATE}</code> <code>{FROM}</code> <code>{TO}</code> <code>{DATES}</code> (17/11/2026 &amp; 18/11/2026) <code>{DMON}</code> (18 NOV' 2026) <code>{K1}</code> <code>{K2}</code> (18.11.26) <code>{L1}</code> <code>{L2}</code> (18 Nov 2026)${id === 'KLIA' ? ' <code>{OP}</code> (operator tag) <code>{CORP}</code> (corporate-clients sentence, only when the number &gt; 0)' : ''}.</p>
   <button class="btn" data-act="mlreset" data-id="${id}">Back to the original wording</button></details>`;
@@ -8676,7 +8732,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.22';
+const SE_VER = 'v1.23';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
