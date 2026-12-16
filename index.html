@@ -3533,6 +3533,7 @@ function pvChargeName(name) {
 
 /* ---------------- charge columns on a Daily Settlement (RFID, TOS / manual pick-up, barrier gate, …) ----------------
    Rules from the posted vouchers 2024–2025 (Import CashBook history):
+   - 16/12/2026 user: ONLY RFID → contra; manual pick-up (TOS), manual trip, barrier gate and any other charge → temporary control
    - RFID → contra (326-MS01: 61 of 72 lines), one line for all companies: "SALES [..] - RFID JUN'25"
    - Compensation for barrier gate → contra, one line per company: "SALES [..] - COMPENSATION FOR BARRIER GATE AT TERMINAL MELAKA SENTRAL (KEMB55)"
    - TOS / manual pick-up charges (KT) → contra 326-KT01: "MANUAL PICK UP CHARGES [..]" (142 TOS lines on 326-KT01 in 2024)
@@ -3545,13 +3546,14 @@ function pvChargeLines(P, MS, name, vals, rc) {
   const d = lbl => MS ? `SALES [${rc}] - ${lbl}` : `${lbl} [${rc}]`;
   if (k === 'barrier') {
     const by = {}; vals.forEach(x => { if (x.v) by[x.co] = (by[x.co] || 0) + x.v; });
-    Object.keys(by).sort().forEach(co => out.push({ ...pvL(P.contra, d(`COMPENSATION FOR BARRIER GATE AT TERMINAL ${P.accD} (${co})`), by[co], P.contraD, 'adj'), why: 'Barrier gate → contra, per company (past MS / KS vouchers)' }));
+    Object.keys(by).sort().forEach(co => out.push({ ...pvL(P.temp, d(`COMPENSATION FOR BARRIER GATE AT TERMINAL ${P.accD} (${co})`), by[co], P.tempD, 'adj'), why: 'Barrier gate → temporary control, per company (user 16/12/2026: only RFID on contra)' }));
     return out;
   }
   if (!tot) return out;
   const lbl = k === 'rfid' ? `RFID${mon ? ' ' + mon : ''}` : k === 'tos' ? `MANUAL PICK UP CHARGES${mon ? ' ' + mon : ''}` : k === 'trip' ? `MANUAL TRIP${mon ? ' ' + mon : ''}` : pvChargeName(name).replace(/'\s+(\d\d)\b/, "'$1");
-  const acc = k === 'trip' ? P.temp : P.contra, accD = k === 'trip' ? P.tempD : P.contraD;
-  const x = { ...pvL(acc, d(lbl), tot, accD, 'adj'), why: { rfid: 'RFID → contra (61 of 72 past lines)', tos: 'TOS / manual pick-up → contra (past KT / KS vouchers)', trip: 'Manual trip → temporary control (48 of 59 past lines)', other: 'New charge type — posted to contra; check the account' }[k] };
+  // user 16/12/2026: only RFID goes to contra; manual pick-up, manual trip and every other deduction charge → temporary control (KT 325-TM05, MS 325-TM01)
+  const acc = k === 'rfid' ? P.contra : P.temp, accD = k === 'rfid' ? P.contraD : P.tempD;
+  const x = { ...pvL(acc, d(lbl), tot, accD, 'adj'), why: { rfid: 'RFID → contra (61 of 72 past lines)', tos: 'Manual pick-up → temporary control (user 16/12/2026)', trip: 'Manual trip → temporary control', other: 'New charge type — posted to temporary control; check the account' }[k] };
   if (k === 'other') x.w = `"${name}" is a charge type not seen in past vouchers — posted to ${acc}, check it`;
   else if (tot > 0) x.w = `${lbl} is a refund (+${fmtC(tot)}) — past refunds of one operator's charge were posted to the temporary control account; check`;
   out.push(x);
@@ -4072,8 +4074,8 @@ function pvCodes() {
   <tr><td>Sales (current-month days)</td><td>Sales acc. (325-MS01 / 325-KT01 …)</td><td>SALES [range]</td><td>all vouchers</td></tr>
   <tr><td>Terminal / pick-up / parking</td><td>Contra (326-…)</td><td>MS: TERMINAL CHARGES [..] · SALES [..] - PICK UP CHARGES · KT: PICK UP CHARGES [..]</td><td>MSM2TPV / M1TPV 2611</td></tr>
   <tr><td>RFID charges</td><td>Contra</td><td>MS: SALES [..] - RFID OCT'26 · KT: RFID OCT'26 [..] — one line for all companies</td><td>61 of 72 past RFID lines on 326-MS01</td></tr>
-  <tr><td>TOS / manual pick-up charges</td><td>Contra</td><td>KT: MANUAL PICK UP CHARGES OCT'26 [..]</td><td>142 TOS lines on 326-KT01 (2024)</td></tr>
-  <tr><td>Compensation for barrier gate</td><td>Contra, <b>one line per company</b></td><td>SALES [..] - COMPENSATION FOR BARRIER GATE AT TERMINAL MELAKA SENTRAL (KEMB55)</td><td>56 past lines on 326-MS01 / 326-KS01</td></tr>
+  <tr><td>TOS / manual pick-up charges</td><td>Temporary control (325-TM…)</td><td>KT: MANUAL PICK UP CHARGES OCT'26 [..]</td><td>142 TOS lines on 326-KT01 (2024)</td></tr>
+  <tr><td>Compensation for barrier gate</td><td>Temporary control (325-TM…), <b>one line per company</b></td><td>SALES [..] - COMPENSATION FOR BARRIER GATE AT TERMINAL MELAKA SENTRAL (KEMB55)</td><td>56 past lines on 326-MS01 / 326-KS01</td></tr>
   <tr><td>Manual trip</td><td>Temporary control (325-TM…)</td><td>SALES [..] - MANUAL TRIP OCT'26</td><td>48 of 59 past lines on 325-TM01</td></tr>
   <tr><td>New undersales (+) / recovered undersales (−)</td><td>Temporary control</td><td>MS: SALES [d] - UNDERSALES [CO] · KT: UNDERSALES [d] - [CO]</td><td>MSM2TPV08/2611, M1TPV66/2611</td></tr>
   <tr><td>Any other new charge column</td><td>Contra — flagged for you to check</td><td>name of the column</td><td>no past example</td></tr>
@@ -8674,7 +8676,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.21';
+const SE_VER = 'v1.22';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
