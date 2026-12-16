@@ -382,6 +382,7 @@ async function ingest(file) {
       if (isCompletedSettlement(wb)) { return ingestEmailDS(file, wb, chip); }
       if (/UNDERSALES TRACKER/i.test(a1) || names.includes('UNDERSALES') && /TRACKER/i.test(a1)) { return ingestTracker(wb, chip); }
       if (names.some(n => /KT UNDERSALES LIST/i.test(n) || /^UNDERSALES \(2\)$/i.test(n))) { return ingestLedgerXlsx(wb, chip); }
+      if (await kLoanSchedule(file, wb, chip)) return chip;
       for (const h of EXT.ingest) { const r = await h(file, wb, names, chip); if (r) return r; }
       const tables = wb.worksheets.map(ws => sheetGrid(ws));
       const text = clean(tables.map(t => t.g.map(r => r.map(x => (x instanceof Date ? dmyStr(fromJsDate(x)) : x)).join(' ')).join(' ')).join(' '));
@@ -1777,7 +1778,7 @@ const DEF_SETK = {
     { code: 'ALM', label: 'ALM', rc: '', mode: 'value', loan: { type: 'none' } },
     { code: 'EFXTRANSPORT', label: 'EFX', rc: 'EFX', mode: 'formula', loan: { type: 'inst', amount: 1100, total: 32777.78, paid: 15400, hist: { '14102026': 15400 }, deficit: 0, cumDeficit: 0 } },
     { code: 'GAPTEK', label: 'GAPTEK', rc: 'GTK', mode: 'value', loan: { type: 'none' } },
-    { code: 'GEMBIRACESB', label: 'GEMBIRACE', rc: 'CET', mode: 'formula', loan: { type: 'list', items: [['MUHAMMAD AMINULLAH', 16], ['MUHAMMAD ATHUF', 16], ['MOHAMMAD FARID', 32], ['MOHD NORAZIZI', 16], ['MOHD FAIRUZ', 16], ['NORHISHAM', 30]] } },
+    { code: 'GEMBIRACESB', label: 'GEMBIRACE', aka: 'CITY EXEC', rc: 'CET', mode: 'formula', loan: { type: 'list', items: [['MUHAMMAD AMINULLAH', 16], ['MUHAMMAD ATHUF', 16], ['MOHAMMAD FARID', 32], ['MOHD NORAZIZI', 16], ['MOHD FAIRUZ', 16], ['NORHISHAM', 30]] } },
     { code: 'GEMBIRASAING', label: 'GEMBIRASAING', rc: 'GBR', mode: 'formula', loan: { type: 'none' } },
     { code: 'KLASSSERVIS', label: 'KLASSERVIS', rc: 'KLS', mode: 'formula', rates: [9], formulaFirst: true, loan: { type: 'none' } },
     { code: 'PUJANGGA', label: 'PUJANGGA', rc: 'PJG', mode: 'formula', loan: { type: 'list', items: [['CHIN CHEE MING', 32], ['AHMAD FUDHAIL', 32], ['MOHAMMAD AZHAR', 32], ['MD FAKRULRAZEY', 32], ['MOHD SAAD', 32]] } },
@@ -1874,6 +1875,54 @@ async function ingestKlia(file, wb, chip) {
 }
 // A finished OPERATOR SETTLEMENT REPORT (LABEL) <tag> [complete].xlsx → its loan block updates the loan settings (new / removed names,
 // RM per day, installment, loan amount, paid). Only the newest report per operator updates; Settings stay editable by hand.
+// loan line = [name, RM per day, from (YYYY-MM-DD), to, IC]; from/to/IC optional
+const kIc = s => String(s || '').replace(/\D/g, '');
+const kTok = s => norm(s).replace(/[^A-Z]+/g, ' ').split(' ').filter(w => w && !/^(BIN|BINTI|BTE|BT|B|AL|AP)$/.test(w));
+function kSameName(a, b) {
+  const lt = x => norm(x).replace(/[^A-Z]/g, ''), x = lt(a), y = lt(b); if (!x || !y) return false; if (x.includes(y) || y.includes(x)) return true;
+  const A = kTok(a), B = kTok(b), sub = (P, Q) => P.length >= 2 && P.every(w => Q.includes(w)); return sub(A, B) || sub(B, A);
+}
+function kLoanHit(it, t) { const ic = kIc(it[4]), tic = kIc(t.ic); return ic && tic ? ic === tic : kSameName(it[0], t.drv || ''); }
+const kTripDay = t => { const m = /^(\d{1,2}) (\w{3}) (\d{4})/.exec(String(t.time || '')); return m && MON[m[2].toLowerCase()] ? `${m[3]}-${pad(MON[m[2].toLowerCase()])}-${pad(+m[1])}` : ''; };
+const kInLoan = (it, t) => { const d = kTripDay(t); return !d || ((!it[2] || d >= it[2]) && (!it[3] || d <= it[3])); };
+// short name for the report, as typed before: words before BIN/BINTI (MOHD GHAZALI BIN HASAN → MOHD GHAZALI); one word only → keep the full name (AZHAR BIN ISMAIL)
+const kShort = s => { const w = clean(s).toUpperCase().split(' '), i = w.findIndex(x => /^(BIN|BINTI|BTE|BT|B|A\/L|A\/P)$/.test(x)); return i >= 2 ? w.slice(0, i).join(' ') : w.join(' '); };
+const kOpByName = s => S.setK.ops.find(o => [o.label, o.code, ...String(o.aka || '').split(',')].some(x => clean(x) && norm(x) === norm(s)));
+// Loan Schedule workbook (sheet with Name · NRIC · Operator · Start/End Date · Repayment Amount · Repayment Days) → KLIA loan lists
+async function kLoanSchedule(file, wb, chip) {
+  for (const ws of wb.worksheets) {
+    let hr = 0, h = {};
+    for (let r = 1; r <= 10 && !hr; r++) { const m = {}; for (let c = 1; c <= Math.min(ws.columnCount, 40); c++) { const t = norm(String(kv(ws.getCell(r, c)) ?? '')); if (t && !m[t]) m[t] = c; }
+      if (m['NAME'] && m['NRIC'] && m['OPERATOR'] && m['REPAYMENT DAYS'] && Object.keys(m).some(k => /^REPAYMENT AMOUNT/.test(k))) { hr = r; h = m; } }
+    if (!hr) continue;
+    const col = re => h[Object.keys(h).find(k => re.test(k))] || 0, cS = col(/^START DATE/), cE = col(/^END DATE/), cR = col(/^REPAYMENT AMOUNT/), cD = h['REPAYMENT DAYS'];
+    const iso = v => v instanceof Date ? v.toISOString().slice(0, 10) : '', g = (r, c) => c ? kv(ws.getCell(r, c)) : null;
+    const add = [], upd = [], moved = [], wait = [], noOp = [], seen = new Set(), touched = new Set();
+    for (let r = hr + 1; r <= ws.rowCount; r++) {
+      const name = clean(String(g(r, h['NAME']) ?? '')), ic = kIc(g(r, h['NRIC'])), opT = clean(String(g(r, h['OPERATOR']) ?? '')); if (!name || !opT) continue;
+      const rep = +g(r, cR), days = +g(r, cD), from = iso(g(r, cS)), to = iso(g(r, cE)); if (!(rep > 0 && days > 0)) continue;
+      if (!from) { wait.push(name); continue; }
+      const op = kOpByName(opT); if (!op) { noOp.push(`${name} (${opT})`); continue; }
+      if (op.loan && op.loan.type === 'inst') { noOp.push(`${name} (${op.label} is set to installment)`); continue; }
+      const daily = kRound(rep / days), line = [kShort(name), daily, from, to, ic];
+      const find = o => (o.loan && o.loan.items || []).find(it => (kIc(it[4]) && ic) ? kIc(it[4]) === ic : kSameName(it[0], name));
+      let it = find(op), at = op;
+      // another operator: same IC or the exact full name only (short names like NORHISHAM belong to several drivers)
+      const strict = o => (o.loan && o.loan.items || []).find(it => (kIc(it[4]) && ic) ? kIc(it[4]) === ic : norm(it[0]).replace(/[^A-Z]/g, '') === norm(name).replace(/[^A-Z]/g, ''));
+      if (!it) for (const o of S.setK.ops) if (o !== op && (it = strict(o))) { at = o; break; }
+      if (it) { const was = JSON.stringify(it); it[1] = daily; it[2] = from; it[3] = to; it[4] = ic; if (JSON.stringify(it) !== was) upd.push(`${it[0]} RM${daily}/day ${from}→${to || '…'}`);
+        if (at !== op) moved.push(`${it[0]}: schedule says ${op.label}, kept in ${at.label}`); seen.add(it); touched.add(at); }
+      else { op.loan = op.loan && op.loan.type === 'list' ? op.loan : { ...(op.loan || {}), type: 'list', items: (op.loan && op.loan.items) || [] }; op.loan.items.push(line); seen.add(line); touched.add(op); add.push(`${line[0]} → ${op.label} RM${daily}/day`); }
+    }
+    const extra = [...touched].flatMap(o => o.loan.items.filter(it => !seen.has(it)).map(it => `${it[0]} (${o.label})`));
+    await DB.set('setK', S.setK);
+    const note = [add.length && `${add.length} new: ${add.join(', ')}`, upd.length && `${upd.length} updated: ${upd.join(', ')}`, moved.length && moved.join(' · '), wait.length && `no start date, not added yet: ${wait.join(', ')}`, noOp.length && `operator not found: ${noOp.join(', ')}`, extra.length && `in settings but not in the schedule (left as is): ${extra.join(', ')}`].filter(Boolean);
+    chip.module = 'K'; chip.kind = 'KLIA · loan schedule'; chip.ok = true; chip.warn = !!(moved.length || noOp.length); chip.note = note.join(' · ') || 'loan settings already match';
+    toast(`KLIA loans: ${add.length} new, ${upd.length} updated` + (wait.length ? `, ${wait.length} waiting for a start date` : ''));
+    return true;
+  }
+  return false;
+}
 async function kLoanFromReport(file, ws, chip) {
   const m = /OPERATOR SETTLEMENT REPORT\s*\((.+?)\)\s*(\d{2}(?:-\d{2})?\d{6})/i.exec(file.name); if (!m) return false;
   const op = S.setK.ops.find(o => norm(o.label) === norm(m[1]) || norm(o.code) === norm(m[1])); if (!op) return false;
@@ -1890,7 +1939,7 @@ async function kLoanFromReport(file, ws, chip) {
       const add = items.filter(x => !old.has(norm(x[0]))).map(x => x[0]), del = (L.items || []).filter(x => !now.has(norm(x[0]))).map(x => x[0]);
       const amt = items.filter(x => { const o = (L.items || []).find(y => norm(y[0]) === norm(x[0])); return o && +o[1] !== +x[1]; }).map(x => `${x[0]} RM${x[1]}`);
       if (add.length) note.push('new: ' + add.join(', ')); if (del.length) note.push('removed: ' + del.join(', ')); if (amt.length) note.push('RM/day: ' + amt.join(', '));
-      Object.assign(L, { type: 'list', items }); }
+      Object.assign(L, { type: 'list', items: items.map(x => { const o = (L.items || []).find(y => norm(y[0]) === norm(x[0])); return o && o.length > 2 ? [x[0], x[1], ...o.slice(2)] : x; }) }); }
   } else if (upd) {
     const amt = Math.abs(num(kv(ws.getCell(upd, 19)))), cm = /([\d,.]+)\s*\/\s*([\d,.]+)/.exec(txt(cum, 4)), paid = cm ? num(cm[1]) : NaN, total = cm ? num(cm[2]) : NaN;
     if (newer && !isNaN(amt)) { const per = kRound(amt / days);
@@ -1936,7 +1985,7 @@ function kCompute(P, code) {
   const inbC = inb.reduce((a, r) => a + kC(r.S), 0);
   const L = ov.noLoan ? { type: 'none' } : (cfg.loan || { type: 'none' }), mult = ov.mult != null ? ov.mult : P.rng.days;
   let loanC = 0, items = [], inst = null;
-  if (L.type === 'list') { const lt = x => norm(x).replace(/[^A-Z]/g, ''), od = ov.ldays || {}; items = L.items.map(([n, a], i) => { const k = lt(n), dates = new Set(O.trips.filter(t => { const d = lt(t.drv || ''); return k && d && (d.includes(k) || k.includes(d)); }).map(t => String(t.time || '').slice(0, 11))), auto = dates.size, days = od[i] != null ? od[i] : auto; return [n, a, days === 0, days, kRound(a * days), auto]; }); loanC = items.reduce((a, x) => a + kC(x[4]), 0); }
+  if (L.type === 'list') { const lt = x => norm(x).replace(/[^A-Z]/g, ''), od = ov.ldays || {}; items = L.items.map((it, i) => { const [n, a] = it, dates = new Set(O.trips.filter(t => kLoanHit(it, t) && kInLoan(it, t)).map(t => String(t.time || '').slice(0, 11))), auto = dates.size, days = od[i] != null ? od[i] : auto; return [n, a, days === 0, days, kRound(a * days), auto]; }); loanC = items.reduce((a, x) => a + kC(x[4]), 0); }
   if (L.type === 'inst') {
     const amount = ov.instAmount != null ? ov.instAmount : kRound(L.amount * mult);
     const prev = Object.entries(L.hist || {}).filter(([t]) => kTagKey(t) < kTagKey(P.rng.tag)).sort((a, b) => kTagKey(b[0]) - kTagKey(a[0]))[0];
@@ -2167,16 +2216,16 @@ function kCard(P, C) {
 }
 // loan amounts per operator, editable from Ledger & Settings without opening a period
 function kLoanSet() {
-  const list = (c, L) => `<table class="t dense"><tr><th>Name</th><th class="r">RM per day</th><th></th></tr>${(L.items || []).map(([n, a], i) => `<tr><td><input class="in w" data-act="kitem" data-c="${c}" data-i="${i}" data-f="0" value="${esc(n)}"></td><td class="r"><input class="in" size="7" type="number" step="0.01" data-act="kitem" data-c="${c}" data-i="${i}" data-f="1" value="${a}"></td><td><button class="x" data-act="kitemdel" data-c="${c}" data-i="${i}">×</button></td></tr>`).join('')}</table><div class="row"><button class="btn sm" data-act="kitemadd" data-c="${c}">+ Name</button></div>`;
+  const list = (c, L) => `<table class="t dense"><tr><th>Name</th><th class="r">RM per day</th><th>From</th><th>To</th><th>IC</th><th></th></tr>${(L.items || []).map(([n, a, f, t, ic], i) => `<tr><td><input class="in w" data-act="kitem" data-c="${c}" data-i="${i}" data-f="0" value="${esc(n)}"></td><td class="r"><input class="in" size="7" type="number" step="0.01" data-act="kitem" data-c="${c}" data-i="${i}" data-f="1" value="${a}"></td><td><input class="in" type="date" data-act="kitem" data-c="${c}" data-i="${i}" data-f="2" value="${esc(f || '')}"></td><td><input class="in" type="date" data-act="kitem" data-c="${c}" data-i="${i}" data-f="3" value="${esc(t || '')}"></td><td><input class="in" size="13" data-act="kitem" data-c="${c}" data-i="${i}" data-f="4" value="${esc(ic || '')}" title="Driver IC — when filled, trips are matched by IC instead of name"></td><td><button class="x" data-act="kitemdel" data-c="${c}" data-i="${i}">×</button></td></tr>`).join('')}</table><div class="row"><button class="btn sm" data-act="kitemadd" data-c="${c}">+ Name</button></div>`;
   const inst = (c, L) => `<div class="row">${[['amount', 'Installment per period (RM)'], ['total', 'Loan amount (RM)']].map(([f, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="kinstcfg" data-c="${c}" data-f="${f}" value="${L[f] || 0}"></label>`).join('')}</div>`;
-  return `<section class="card"><h3>KLIA — loan amounts</h3><p class="hint">Every operator is listed, new ones too (added automatically when their raw file comes in). <b>+ Name</b> = loan by name list (RM per working day) · fill <b>Installment</b> = loan by installment. Each settlement has a <b>Deduct loan</b> tick per operator, so you choose there whether it goes in.</p>${S.setK.ops.map((o, i) => { const c = esc(o.code), L = o.loan = o.loan || { type: 'none' };
+  return `<section class="card"><h3>KLIA — loan amounts</h3><p class="hint"><b>Drop the KLIA Drivers Loan Schedule (xlsx)</b> on any page to update these lists: RM per day = repayment ÷ repayment days, From/To = start/end date, IC = trips matched by driver IC. Every operator is listed, new ones too (added automatically when their raw file comes in). <b>+ Name</b> = loan by name list (RM per working day) · fill <b>Installment</b> = loan by installment. Each settlement has a <b>Deduct loan</b> tick per operator, so you choose there whether it goes in.</p>${S.setK.ops.map((o, i) => { const c = esc(o.code), L = o.loan = o.loan || { type: 'none' };
     return `<h4>${esc(o.label)} <small class="muted">${c}</small> <select class="in" data-act="kop" data-i="${i}" data-f="loan"><option value="none" ${L.type === 'none' ? 'selected' : ''}>no loan</option><option value="list" ${L.type === 'list' ? 'selected' : ''}>name list</option><option value="inst" ${L.type === 'inst' ? 'selected' : ''}>installment</option></select></h4>`
       + (L.type === 'list' ? list(c, L) : L.type === 'inst' ? inst(c, L) : `<div class="grid2"><div>${list(c, L)}</div><div>${inst(c, L)}</div></div>`); }).join('')}</section>`;
 }
 function kSettings() {
   return `<section class="card"><h3>KLIA operator settings</h3><p class="hint">Commission mode: <b>formula</b> = P written as =ROUND(-N×rate,2), S = N+P · <b>value</b> = value from the system. Empty "Formula rate" = all rates.</p>
-  <table class="t dense"><tr><th>Company (system)</th><th>File label</th><th>RCgen code</th><th>Commission</th><th>Formula rate</th><th>Loan</th></tr>
-  ${S.setK.ops.map((o, i) => `<tr><td>${esc(o.code)}</td><td><input class="in" size="12" data-act="kop" data-i="${i}" data-f="label" value="${esc(o.label)}"></td><td><input class="in" size="5" data-act="kop" data-i="${i}" data-f="rc" value="${esc(o.rc || '')}"></td><td><select class="in" data-act="kop" data-i="${i}" data-f="mode"><option ${o.mode === 'formula' ? 'selected' : ''}>formula</option><option ${o.mode === 'value' ? 'selected' : ''}>value</option></select></td><td><input class="in" size="6" data-act="kop" data-i="${i}" data-f="rates" value="${esc((o.rates || []).join(','))}"></td><td><select class="in" data-act="kop" data-i="${i}" data-f="loan"><option value="none" ${o.loan.type === 'none' ? 'selected' : ''}>none</option><option value="list" ${o.loan.type === 'list' ? 'selected' : ''}>name list</option><option value="inst" ${o.loan.type === 'inst' ? 'selected' : ''}>installment</option></select></td></tr>`).join('')}</table>
+  <table class="t dense"><tr><th>Company (system)</th><th>File label</th><th>RCgen code</th><th>Commission</th><th>Formula rate</th><th>Loan</th><th>Also called</th></tr>
+  ${S.setK.ops.map((o, i) => `<tr><td>${esc(o.code)}</td><td><input class="in" size="12" data-act="kop" data-i="${i}" data-f="label" value="${esc(o.label)}"></td><td><input class="in" size="5" data-act="kop" data-i="${i}" data-f="rc" value="${esc(o.rc || '')}"></td><td><select class="in" data-act="kop" data-i="${i}" data-f="mode"><option ${o.mode === 'formula' ? 'selected' : ''}>formula</option><option ${o.mode === 'value' ? 'selected' : ''}>value</option></select></td><td><input class="in" size="6" data-act="kop" data-i="${i}" data-f="rates" value="${esc((o.rates || []).join(','))}"></td><td><select class="in" data-act="kop" data-i="${i}" data-f="loan"><option value="none" ${o.loan.type === 'none' ? 'selected' : ''}>none</option><option value="list" ${o.loan.type === 'list' ? 'selected' : ''}>name list</option><option value="inst" ${o.loan.type === 'inst' ? 'selected' : ''}>installment</option></select></td><td><input class="in" size="12" data-act="kop" data-i="${i}" data-f="aka" value="${esc(o.aka || '')}" title="Other names for this operator, comma separated (e.g. the name in the loan schedule)"></td></tr>`).join('')}</table>
   <div class="row"><label class="fld">Corporate ID (ALM inbound)<input class="in" data-act="kcorp" value="${esc(S.setK.corp.join(','))}"></label></div></section>`;
 }
 // v: kod operator (kind 'complete' | 'name') · 'ALL' = ZIP semua (complete + biasa + ALM INTEGRATION + RCgen) · 'ALLC' = ZIP complete sahaja · 'ALLN' = ZIP nama sahaja · 'ALMINT' · 'RC'
@@ -2217,7 +2266,7 @@ document.addEventListener('change', async e => {
   const t = e.target, a = t.dataset.act; if (!a || a[0] !== 'k') return;
   const P = S.K && S.K.periods[kSel], c = t.dataset.c, ov = P && c ? (P.ov[c] = P.ov[c] || {}) : null, fv = parseFloat(t.value);
   if (a === 'kpay') P.payDate = t.value.replace(/\D/g, '');
-  else if (a === 'kitem') { const op = kOp(c), it = op.loan.items[+t.dataset.i]; if (t.dataset.f === '0') it[0] = t.value; else it[1] = isNaN(fv) ? 0 : fv; await DB.set('setK', S.setK); }
+  else if (a === 'kitem') { const op = kOp(c), it = op.loan.items[+t.dataset.i]; if (t.dataset.f === '1') it[1] = isNaN(fv) ? 0 : fv; else it[+t.dataset.f] = t.value; await DB.set('setK', S.setK); }
   else if (a === 'kmult') ov.mult = isNaN(fv) ? null : fv;
   else if (a === 'kinst') { const f = t.dataset.f; if (isNaN(fv)) delete ov[f]; else ov[f] = fv; if (f === 'paid') { const op = kOp(c); op.loan.hist = op.loan.hist || {}; op.loan.hist[P.rng.tag] = fv; await DB.set('setK', S.setK); } }
   else if (a === 'kldays') { ov.ldays = ov.ldays || {}; if (isNaN(fv)) delete ov.ldays[t.dataset.i]; else ov.ldays[t.dataset.i] = Math.max(0, Math.round(fv)); }
@@ -3281,6 +3330,7 @@ async function loadState() {
   if (ed) Object.entries(ed).forEach(([t, D]) => { S.E.dir[t] = S.E.dir[t] || {}; Object.entries(D).forEach(([k, x]) => { if (x && x.to !== undefined) S.E.dir[t][k] = { co: x.co || k, ...x }; }); });
   if (!ed) await DB.set('emailDir', S.E.dir);
   S.E.dirLog = await DB.get('emailDirLog', null);
+  DEF_SETK.ops.forEach(d => { const o = S.setK.ops.find(o => o.code === d.code); if (o && o.aka == null && d.aka) o.aka = d.aka; });
   DEF_SETK.ops.forEach(d => { if (!S.setK.ops.some(o => o.code === d.code)) S.setK.ops.push(JSON.parse(JSON.stringify(d))); });
 }
 (async function boot() { await tick(); await loadState(); for (const f of EXT.load) await f(); renderAll(); document.body.classList.remove('boot'); })();
@@ -9064,7 +9114,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.32';
+const SE_VER = 'v1.33';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
