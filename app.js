@@ -2069,6 +2069,7 @@ async function genKlia(P, code, kind) {
   });
   const t = r, last = r - 1;
   rows(ws, D, 14, 14, t, { values: false });
+  if (!isName) ws.getRow(t).height = 45;
   ['N', 'P', 'S'].forEach(k => { ws.getCell(k + t).value = fx(`SUM(${k}6:${k}${last})`, k === 'N' ? C.rows.reduce((a, x) => a + x.fare, 0) : k === 'P' ? C.rows.reduce((a, x) => a + x.P, 0) : C.mainC / 100); });
   r = t + 1;                                   // blank row
   let totRef = t;
@@ -2097,6 +2098,7 @@ async function genKlia(P, code, kind) {
       // "TOTAL:" line, then the loan block
       rows(ws, KTPL.KT, 68, 68, r + 1, { values: false });
       ws.getCell('R' + (r + 1)).value = 'TOTAL:'; ws.getCell('S' + (r + 1)).value = fx(`SUM(S${t}+S${inbTot})`, (C.mainC + C.inbC) / 100);
+      if (!isName) { ws.getRow(inbTot).height = 45; ws.getRow(r + 1).height = 45; }
       totRef = r + 1; r = r + 2;
     } else {
       const bsrc = isALM ? 538 : 30, BT = isALM ? KTPL.KA : KTPL.KI;
@@ -2152,6 +2154,8 @@ async function genKlia(P, code, kind) {
   const sigT = L.type === 'list' ? LT : L.type === 'inst' ? D : C.inb.length ? (isALM ? KTPL.KA : KTPL.KI) : D;
   const sigR = L.type === 'list' ? LT.meta.sign : L.type === 'inst' ? 22 : C.inb.length ? (isALM ? 540 : 32) : 22;
   rows(ws, sigT, sigR, sigR, r);
+  // complete file opens like the approved ones: 40% zoom, title and header rows 47 high (25% made everything look squashed)
+  if (!isName) { ws.views = [{ ...ws.views[0], zoomScale: 40 }]; ws.getRow(1).height = 47; ws.getRow(4).height = 47; }
   if (!C.inb.length && L.type === 'none') ws.getRow(r).height = 45;
   return wbBlob(wb);
 }
@@ -2168,6 +2172,8 @@ function knLines(s) {
 }
 async function genAlmIntegration(P) {
   const T = KTPL.KN, A = P.alm, wb = new ExcelJS.Workbook(), ws = tplSheet(wb, 'ALMIntegrationReport', T, { fitTall: true });
+  // no freeze: the template came from a file frozen at row 523, so Excel opened stuck on the top half (the approved file has none)
+  ws.views = [{ showGridLines: ws.views[0].showGridLines, zoomScale: ws.views[0].zoomScale }];
   if (T.defColW) ws.properties.defaultColWidth = T.defColW;
   tplRows(ws, T, 1, 2, 1);
   const cols = A.cols.filter(c => !KN_DROP.some(d => norm(d) === norm(c)));
@@ -9295,7 +9301,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.42';
+const SE_VER = 'v1.43';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
