@@ -7646,9 +7646,11 @@ function rcLump(a, b, A, B, m) {
 const rcForce = () => ['A', 'B'].map(s => RC[s].force ? `#${s}:${RC[s].force.amt}` : '').join('');
 function rcRun() {
   const a = rcSide('A'), b = rcSide('B'); RC.res = null; if (!a.T.length || !b.T.length) return;
-  const sig = rcSig(a, b) + rcForce(); if (!RC.m || RC.m.sig !== sig) { const saved = RC.prof[sig]; RC.m = { ...(saved ? { ...rcAutoAll(a, b), ...saved, hits: undefined } : rcAutoAll(a, b)), sig };
+  let auto = null; const sig = rcSig(a, b) + rcForce(); if (!RC.m || RC.m.sig !== sig) { const saved = RC.prof[sig]; auto = rcAutoAll(a, b); RC.m = { ...(saved ? { ...auto, ...saved, hits: undefined } : auto), sig }; if (!saved) auto = null;
     ['A', 'B'].forEach(s => { const f = RC[s].force; if (!f || saved) return; RC.m['amt' + s] = f.amt; RC.m['date' + s] = f.date; RC.m['key' + s] = ''; (RC.m.lays || []).forEach(l => { if (l.side === s) { l.amt = f.amt; l.date = f.date; l.key = ''; } }); }); if (saved) { RC.A.name = RC.A.name || saved.nameA; RC.B.name = RC.B.name || saved.nameB; RC.A.flt = RC.A.flt || saved.fltA || ''; RC.B.flt = RC.B.flt || saved.fltB || ''; } }
   RC.res = rcMatch(a, b, RC.m);
+  // a saved layout whose reference pairs far fewer rows than the engine's own choice (e.g. Booking No saved instead of Bank Reference) is dropped
+  if (auto && auto.keyA && (auto.keyA !== RC.m.keyA || auto.keyB !== RC.m.keyB)) { const hit = R => R.A.filter(x => x.u === 1 || x.u === 4).length, R2 = rcMatch(a, b, { ...RC.m, ...auto, sig }); if (hit(R2) > 2 * hit(RC.res) + 10) { delete RC.prof[sig]; rcSave(); RC.m = { ...auto, sig }; RC.res = R2; } }
   if (RC.m.keyA && !RC.m.tblSet) {
     RC.m.tblSet = 1; const rate = L => { const o = new Map(); L.forEach(x => { const q = o.get(x.t) || [0, 0]; q[0]++; if (x.u === 1) q[1]++; o.set(x.t, q); }); return o; };
     let off = 0; [[RC.res.A, 'A'], [RC.res.B, 'B']].forEach(([L, sd]) => { const R0 = rate(L), best = Math.max(0, ...[...R0.values()].map(q => q[1] / q[0]));
@@ -7832,7 +7834,7 @@ EXT.render.R = function renderR() {
     <details${sug.length ? '' : ' open'}><summary><b>Or choose yourself</b> — tick A (what should be there) and B (what arrived), any number of sources each</summary>
     <div class="scroll"><table class="t dense"><tr><th>Source</th><th>Type</th><th>Period</th><th class="r">Rows</th><th class="r">Total RM</th><th>Reference</th><th>Use as</th></tr>${(RC.q ? F : S).filter(x => x.kind !== 'summary').map(srow).join('')}</table></div>
     ${(RC.q ? F : S).some(x => x.kind === 'summary') ? `<details><summary class="muted">${(RC.q ? F : S).filter(x => x.kind === 'summary').length} summary / pivot tables</summary><table class="t dense">${(RC.q ? F : S).filter(x => x.kind === 'summary').map(srow).join('')}</table></details>` : ''}
-    <div class="actions"><button class="btn pri" data-act="rcgo" ${RC.pickA.length && RC.pickB.length ? '' : 'disabled'}>Compare ${RC.pickA.length} with ${RC.pickB.length}</button></div></details></section>`;
+    <div class="actions">${RC.pickA.length && RC.pickB.length ? `<button class="btn pri" data-act="rcgo">Compare ${RC.pickA.length} with ${RC.pickB.length}</button>` : `<small class="muted">Tick A and B in the table above, then Compare appears here.</small>`}</div></details></section>`;
   }
   if (R && m) h += `<section class="card"><p style="margin:0">Comparing <b>${nA}</b> (A) with <b>${nB}</b> (B)${RC.A.flt || RC.B.flt ? ` · rows containing “${esc(RC.B.flt || RC.A.flt)}”` : ''} <button class="btn sm" data-act="rcswap">⇄ Swap A and B</button></p></section>`;
   if (m && R) {
@@ -7917,7 +7919,7 @@ EXT.render.R = function renderR() {
     else if (a === 'rcdel') { RC[t.dataset.s].files.splice(+t.dataset.i, 1); if (!RC[t.dataset.s].files.length) RC[t.dataset.s].name = ''; RC.m = null; rcRun(); renderAll(); }
     else if (a === 'rcview') { RC.view = t.dataset.v; renderAll(); }
     else if (a === 'rcauto') { if (RC.m) delete RC.prof[RC.m.sig]; rcSave(); RC.m = null; rcRun(); renderAll(); }
-    else if (a === 'rcprofdel') { delete RC.prof[t.dataset.k]; rcSave(); renderAll(); }
+    else if (a === 'rcprofdel') { delete RC.prof[t.dataset.k]; rcSave(); if (RC.m && RC.m.sig === t.dataset.k) { RC.m = null; rcRun(); } toast('Saved layout deleted — the engine chose again'); renderAll(); }
     else if (a === 'rcxl') busy('Making Excel…', rcExcel);
     else if (a === 'rcrep') rcReport();
     else if (a === 'rcrepf') rcReportFile();
@@ -9325,7 +9327,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.46';
+const SE_VER = 'v1.47';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
