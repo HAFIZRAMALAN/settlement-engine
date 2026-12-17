@@ -3562,22 +3562,28 @@ function pvReadKlia(wb, fileName) {
   const pr = per.split(/\s+-\s+/), a = pvKDate(pr[0]), b0 = pvKDate(pr[1]); if (!a) return null;
   let to = b0 || a; if (b0 && /12:00:00\s*AM/i.test(pr[1]) && dKey(b0) > dKey(a)) { const d = toUTC(b0); d.setUTCDate(d.getUTCDate() - 1); to = fromJsDate(d); }
   const days = {}, day = d => days[dKey(d)] = days[dKey(d)] || { date: d, sC: 0, pC: 0, inbC: 0, inbP: 0 };
-  let iN = -1, iP = -1, iS = -1, sec = null, loanC = 0, bankC = null, detTot = null, inbTot = null;
+  let iN = -1, iP = -1, iS = -1, sec = null, loanC = 0, lessC = 0, holdC = 0, totC = null, bankC = null, detTot = null, inbTot = null;
   for (let r = 0; r < g.length; r++) {
     const R = all[r];
     if (/^Operator Settlement Report \(Inbound\)/i.test(R[0])) { sec = 'pre-inb'; continue; }
-    if (R.includes('Booking No.')) { iN = R.indexOf('Fare Price (RM)'); iS = R.indexOf('Payable Amount (RM)'); const sub = all[r + 1] || []; iP = sub.indexOf('Amount (RM)'); sec = sec === 'pre-inb' ? 'inb' : 'det'; r++; continue; }
+    if (R.some(x => /^Less:\s*On hold/i.test(x))) { sec = 'pre-hold'; continue; }   // ALM 08/12/2026: trips held for a driver complaint, already inside the details total
+    // the on-hold block's header has no sub-header row (Percentage / Amount): don't skip its first trip
+    if (R.includes('Booking No.')) { iN = R.indexOf('Fare Price (RM)'); iS = R.indexOf('Payable Amount (RM)'); const sub = all[r + 1] || [], hasSub = sub.includes('Amount (RM)'); if (hasSub) iP = sub.indexOf('Amount (RM)'); sec = sec === 'pre-inb' ? 'inb' : sec === 'pre-hold' ? 'hold' : 'det'; if (hasSub) r++; continue; }
     const li = R.findIndex(x => /^Loan Settlement$/i.test(x)); if (li >= 0) { const v = g[r].slice(li + 1).find(x => typeof x === 'number'); if (v != null) loanC += cents(v); }
+    const le = R.findIndex(x => /^Less:?$/i.test(x)); if (le >= 0) { const v = g[r].slice(le + 1).find(x => typeof x === 'number'); if (v != null) lessC += cents(v); }   // loan list total
+    const ti = R.findIndex(x => /^TOTAL:$/i.test(x)); if (ti >= 0 && totC == null) { const v = g[r].slice(ti + 1).find(x => typeof x === 'number'); if (v != null) totC = cents(v); }
     const bi = R.findIndex(x => /^TOTAL BANK IN:?$/i.test(x)); if (bi >= 0) { const v = g[r].slice(bi + 1).find(x => typeof x === 'number'); if (v != null) bankC = cents(v); }
-    if (sec !== 'det' && sec !== 'inb') continue;
+    if (sec !== 'det' && sec !== 'inb' && sec !== 'hold') continue;
     const x = g[r];
     if (typeof x[1] === 'number') {
       let d = pvKDate(R[2]) || a; if (dKey(d) < dKey(a)) d = a; if (dKey(d) > dKey(to)) d = to; const D = day(d);   // a trip booked before the period belongs to the period
-      if (sec === 'det') { D.sC += cents(x[iS]); D.pC += cents(x[iP]); } else { D.inbC += cents(x[iS]); if (iP >= 0 && typeof x[iP] === 'number') D.inbP += cents(x[iP]); }
-    } else if (iS >= 0 && typeof x[iS] === 'number') { if (sec === 'det') detTot = { N: cents(x[iN]), P: cents(x[iP]), S: cents(x[iS]) }; else inbTot = cents(x[iS]); sec = 'done'; }
+      if (sec === 'det') { D.sC += cents(x[iS]); D.pC += cents(x[iP]); } else if (sec === 'hold') { D.sC -= cents(x[iS]); D.pC -= cents(x[iP]); holdC += cents(x[iS]); } else { D.inbC += cents(x[iS]); if (iP >= 0 && typeof x[iP] === 'number') D.inbP += cents(x[iP]); }
+    } else if (iS >= 0 && typeof x[iS] === 'number') { if (sec === 'hold') { sec = 'done'; continue; } if (sec === 'det') detTot = { N: cents(x[iN]), P: cents(x[iP]), S: cents(x[iS]) }; else inbTot = cents(x[iS]); sec = 'done'; }
   }
   const ds = Object.values(days).sort((p, q) => dKey(p.date) - dKey(q.date));
-  return { kind: 'klia', code: code.trim(), file: fileName, from: a, to, days: ds, loanC, bankC, detTot, inbTot };
+  // GEMBIRACE 16/12/2026: Loan Settlement cell =-F80 pointed at an empty cell (total in G80), so the list said Less 156 but nothing was deducted
+  const loanBad = !loanC && lessC ? lessC : 0; if (loanBad) { loanC = -Math.abs(lessC); if (totC != null) bankC = totC - Math.abs(lessC); }
+  return { kind: 'klia', code: code.trim(), file: fileName, from: a, to, days: ds, loanC, bankC, detTot, inbTot, loanBad, holdC };
 }
 // Import CashBook file: last DocNo per series (to suggest the next running number)
 function pvReadCashbook(wb) {
@@ -3650,9 +3656,11 @@ function pvKliaVoucher(k) {
   if (prev.length) lines.push(pvL(P.temp, `SALES [${span(prev)}]`, sum(prev, d => d.sC + d.inbC), P.tempD, 'net'));
   if (cur.length) { const rc = span(cur); lines.push(pvL(P.acc, `SALES [${rc}]`, sum(cur, d => d.sC - d.pC + d.inbC - d.inbP), P.accD, 'sales')); lines.push(pvL(P.contra, `COMMISION [${rc}]`, sum(cur, d => d.pC + d.inbP), P.contraD, 'comm')); }
   if (k.loanC) lines.push(pvL(P.loan, `DEDUCTION LOAN SETTLEMENT ${pvMonLbl(k.from)}  [${full}]`, -Math.abs(k.loanC), P.loanD, 'loan'));
+  if (k.loanBad) warn.push(`Report shows loan list Less ${fmtC(k.loanBad)} but its Loan Settlement cell is empty and TOTAL BANK IN was not reduced — loan line added, bank in ${fmtC(k.bankC)}. Fix the report before paying.`);
   if (!payee) warn.push(`Operator "${k.code}" has no AutoCount payee — set it in Codes`);
   if (k.days.some(d => d.inbC)) warn.push(`Inbound trips included like the others: SALES + ${fmtC(sum(k.days, d => d.inbC - d.inbP))}, COMMISION ${fmtC(sum(k.days, d => d.inbP))} (as in your M3TPV vouchers)`);
-  if (k.detTot && k.detTot.S !== sum(k.days, d => d.sC)) warn.push('Trip lines do not add up to the report total');
+  if (k.holdC) warn.push(`On hold (driver behaviour complaint) ${fmtC(k.holdC)} left out of SALES / COMMISION, as the report's TOTAL BANK IN`);
+  if (k.detTot && k.detTot.S - k.holdC !== sum(k.days, d => d.sC)) warn.push('Trip lines do not add up to the report total');
   const bank = k.bankC != null ? k.bankC : (k.detTot ? k.detTot.S : 0) + (k.inbTot || 0) - Math.abs(k.loanC);
   return { key: `klia|${k.code}|${dmyStr(k.from)}|${dmyStr(k.to)}`, grp: 'KLIA', series: P.series, payee: payee || k.code, desc: lines.length ? lines[0].desc : `SALES [${full}]`, from: k.from, to: k.to, lines, P, srcBank: bank, srcLbl: k.bankC != null ? 'TOTAL BANK IN' : 'Payable', file: k.file, warn, op: k.code };
 }
@@ -9307,7 +9315,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.44';
+const SE_VER = 'v1.45';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
