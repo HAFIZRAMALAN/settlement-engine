@@ -1782,7 +1782,7 @@ const DEF_SETK = {
     { code: 'GEMBIRACESB', label: 'GEMBIRACE', aka: 'CITY EXEC', rc: 'CET', mode: 'formula', loan: { type: 'list', items: [['MUHAMMAD AMINULLAH', 16, '2026-09-07', '2027-09-06', '871109085081'], ['MUHAMMAD ATHUF', 16, '2026-09-07', '2027-09-06', '890126045085'], ['MOHAMMAD FARID', 32, '2026-09-09', '2027-09-08', '920210025663'], ['MOHD NORAZIZI', 16, '2026-09-09', '2027-09-08', '820629035723'], ['MOHD FAIRUZ', 16, '2026-09-09', '2027-09-08', '870913085029'], ['NORHISHAM', 30, '2026-09-09', '2027-03-07', '710706085269'], ['AHMAD NAZRI', 30, '2026-12-08', '2027-06-05', '700306055045']] } },
     { code: 'GEMBIRASAING', label: 'GEMBIRASAING', rc: 'GBR', mode: 'formula', loan: { type: 'none' } },
     { code: 'KLASSSERVIS', label: 'KLASSERVIS', rc: 'KLS', mode: 'formula', rates: [9], formulaFirst: true, loan: { type: 'none' } },
-    { code: 'PUJANGGA', label: 'PUJANGGA', rc: 'PJG', mode: 'formula', loan: { type: 'list', items: [['CHIN CHEE MING', 32, '2026-08-08', '2027-08-07', '710919105761'], ['AHMAD FUDHAIL', 32, '2026-09-07', '2027-09-06', '940404095035'], ['MOHAMMAD AZHAR', 32, '2026-09-17', '2027-09-16', '930308146497'], ['MD FAKRULRAZEY', 32, '2026-09-17', '2027-09-16', '880506435457'], ['MOHD SAAD', 32, '2026-09-24', '2027-09-23', '850830025903']] } },
+    { code: 'PUJANGGA', label: 'PUJANGGA', rc: 'PJG', mode: 'formula', loan: { type: 'list', items: [['CHIN CHEE MING', 32, '2026-08-08', '2027-08-07', '710919105761'], ['AHMAD FUDHAIL', 32, '2026-09-07', '2027-09-06', '940404095035'], ['MOHAMAD AZHAR', 32, '2026-09-17', '2027-09-16', '930308146497'], ['MD FAKRULRAZEY', 32, '2026-09-17', '2027-09-16', '880506435457'], ['MOHD SAAD', 32, '2026-09-24', '2027-09-23', '850830025903']] } },
     { code: 'SUNLIGHT', label: 'SUNLIGHT', rc: 'SNL', mode: 'formula', loan: { type: 'list', items: [['ZAMZAIDDY', 32, '2026-08-08', '2027-08-07', '680803035525'], ['MOHD NAZRIN', 16, '2026-08-08', '2027-08-07', '880401145285'], ['MUHAMMAD NOR HAFIZI', 16, '2026-08-08', '2027-08-07', '890324065183'], ['MOHD HANAFI', 64, '2026-08-08', '2027-08-07', '841129086033'], ['AZHAR BIN ISMAIL', 32, '2026-08-12', '2027-08-11', '711123025437'], ['MOHD RADZUAN ', 32, '2026-09-07', '2027-09-06', '811001086053'], ['MOHD RIZAL', 32, '2026-09-07', '2027-09-06', '821118105325'], ['ISMAIL BIN BUDIN', 32, '2026-09-21', '2027-09-20', '620224715011'], ['AZHAN BIN AHMAD ZAHRI', 32, '2026-09-24', '2027-09-23', '750914025953'], ['MAZ RIZAN', 60, '2026-10-14', '2027-04-11', '800416105873'], ['KAMARUDDIN BIN HASHIM', 16, '2026-11-18', '2027-11-17', '550312085063'], ['NORHISHAM BIN MOHD FAUZI', 30, '2026-12-08', '2027-06-05', '730619105709'], ['MOHD GHAZALI', 30, '2026-11-26', '2027-05-24', '630817085915'], ['MOHD SOLEHIN', 16, '2026-11-26', '2027-11-25', '880421115585'], ['KHARUDDIN BIN CHE ROMAN', 32, '2026-11-18', '2027-11-17', '680513085903']] } },
     { code: 'YEWNITED', label: 'YEWNITED', rc: 'YTD', mode: 'formula', loan: { type: 'list', items: [['LAM CHEE WEI', 32, '2026-12-15', '2027-12-14', '750603145069'], ['HOW KOK WAI', 32, '2026-12-15', '2027-12-14', '870528565333']] } }
   ],
@@ -1792,7 +1792,11 @@ const DEF_SETK = {
 let kSel = null;
 // settings saved before the schedule was built in: add the schedule's missing drivers, fill an empty date / IC; never removes or changes what the user set
 function kLoanSeed(K) {
-  if (K.loanSeed >= 1) return; K.loanSeed = 1;
+  if (K.loanSeed >= 2) return;
+  // seed 2: names as the sales report / system spells them (MOHAMAD AZHAR) — same IC, same name by kSameName, so only the spelling changes
+  if (K.loanSeed === 1) { DEF_SETK.ops.forEach(d => { const o = d.loan.type === 'list' && K.ops.find(x => x.code === d.code); if (!o || o.loan.type !== 'list') return;
+    d.loan.items.forEach(n => { const m = o.loan.items.find(x => n[4] && kIc(x[4]) === n[4] && x[0] !== n[0] && kSameName(x[0], n[0])); if (m) m[0] = n[0]; }); }); K.loanSeed = 2; DB.set('setK', K); return; }
+  K.loanSeed = 2;
   DEF_SETK.ops.forEach(d => { const o = d.loan.type === 'list' && K.ops.find(x => x.code === d.code); if (!o) return;
     if (o.loan.type === 'none') o.loan = { type: 'list', items: [] }; if (o.loan.type !== 'list') return;
     d.loan.items.forEach(n => { const m = o.loan.items.find(x => (x[4] && x[4] === n[4]) || kSameName(x[0], n[0]));
@@ -1889,8 +1893,9 @@ async function ingestKlia(file, wb, chip) {
 const kIc = s => String(s || '').replace(/\D/g, '');
 const kTok = s => norm(s).replace(/[^A-Z]+/g, ' ').split(' ').filter(w => w && !/^(BIN|BINTI|BTE|BT|B|AL|AP)$/.test(w));
 function kSameName(a, b) {
-  const lt = x => norm(x).replace(/[^A-Z]/g, ''), x = lt(a), y = lt(b); if (!x || !y) return false; if (x.includes(y) || y.includes(x)) return true;
-  const A = kTok(a), B = kTok(b), sub = (P, Q) => P.length >= 2 && P.every(w => Q.includes(w)); return sub(A, B) || sub(B, A);
+  // doubled letters count once: MOHAMMAD = MOHAMAD (report / system spelling vs schedule)
+  const one = w => w.replace(/(.)\1+/g, '$1'), lt = x => one(norm(x).replace(/[^A-Z]/g, '')), x = lt(a), y = lt(b); if (!x || !y) return false; if (x.includes(y) || y.includes(x)) return true;
+  const A = kTok(a).map(one), B = kTok(b).map(one), sub = (P, Q) => P.length >= 2 && P.every(w => Q.includes(w)); return sub(A, B) || sub(B, A);
 }
 function kLoanHit(it, t) { const ic = kIc(it[4]), tic = kIc(t.ic); return ic && tic ? ic === tic : kSameName(it[0], t.drv || ''); }
 const kTripDay = t => { const m = /^(\d{1,2}) (\w{3}) (\d{4})/.exec(String(t.time || '')); return m && MON[m[2].toLowerCase()] ? `${m[3]}-${pad(MON[m[2].toLowerCase()])}-${pad(+m[1])}` : ''; };
@@ -1945,11 +1950,14 @@ async function kLoanFromReport(file, ws, chip) {
   const newer = !(S.setK.loanSrc[op.code] > tk);
   if (hdr) {
     const items = []; for (let r = hdr + 1; r <= ws.rowCount; r++) { const n = txt(r, 3); if (!n || /^total$/i.test(n)) break; const a = num(kv(ws.getCell(r, 6))); items.push([n, isNaN(a) ? 0 : a]); }
-    if (newer) { const old = new Set((L.items || []).map(x => norm(x[0]))), now = new Set(items.map(x => norm(x[0])));
-      const add = items.filter(x => !old.has(norm(x[0]))).map(x => x[0]), del = (L.items || []).filter(x => !now.has(norm(x[0]))).map(x => x[0]);
-      const amt = items.filter(x => { const o = (L.items || []).find(y => norm(y[0]) === norm(x[0])); return o && +o[1] !== +x[1]; }).map(x => `${x[0]} RM${x[1]}`);
-      if (add.length) note.push('new: ' + add.join(', ')); if (del.length) note.push('removed: ' + del.join(', ')); if (amt.length) note.push('RM/day: ' + amt.join(', '));
-      Object.assign(L, { type: 'list', items: items.map(x => { const o = (L.items || []).find(y => norm(y[0]) === norm(x[0])); return o && o.length > 2 ? [x[0], x[1], ...o.slice(2)] : x; }) }); }
+    if (newer) { const prev = L.items || [], used = new Set();
+      const pick = x => { let o = prev.find(y => !used.has(y) && norm(y[0]) === norm(x[0])) || prev.find(y => !used.has(y) && !items.some(z => norm(z[0]) === norm(y[0])) && kSameName(y[0], x[0])); if (o) used.add(o); return o; };
+      const pairs = items.map(x => [x, pick(x)]);
+      const add = pairs.filter(p => !p[1]).map(p => p[0][0]), del = prev.filter(y => !used.has(y)).map(y => y[0]);
+      const ren = pairs.filter(p => p[1] && norm(p[1][0]) !== norm(p[0][0])).map(p => `${p[1][0]} → ${p[0][0]}`);
+      const amt = pairs.filter(p => p[1] && +p[1][1] !== +p[0][1]).map(p => `${p[0][0]} RM${p[0][1]}`);
+      if (add.length) note.push('new: ' + add.join(', ')); if (del.length) note.push('removed: ' + del.join(', ')); if (ren.length) note.push('name as in report: ' + ren.join(', ')); if (amt.length) note.push('RM/day: ' + amt.join(', '));
+      Object.assign(L, { type: 'list', items: pairs.map(([x, o]) => o && o.length > 2 ? [x[0], x[1], ...o.slice(2)] : x) }); }
   } else if (upd) {
     const amt = Math.abs(num(kv(ws.getCell(upd, 19)))), cm = /([\d,.]+)\s*\/\s*([\d,.]+)/.exec(txt(cum, 4)), paid = cm ? num(cm[1]) : NaN, total = cm ? num(cm[2]) : NaN;
     if (newer && !isNaN(amt)) { const per = kRound(amt / days);
@@ -9236,7 +9244,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.39';
+const SE_VER = 'v1.40';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
