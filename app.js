@@ -1790,6 +1790,8 @@ const DEF_SETK = {
   inbound: { comm: 5, disc: 35, round: 10, mode: 'promo' }
 };
 let kSel = null;
+const K_INB_LUX = /^(EFXTRANSPORT|YEWNITED)$/;
+const K_INB_NORMAL = [50, 80, 100, 130, 160, 190, 210, 200, 250, 300];   // inbound prices with the 35% promo (TQMS Commission Rates: SUV zones 1–7, luxury zones 1–7); zone 8 (240 / 400) has none   // shortcut: luxury EV/MPV inbound operators from TQMS Commission Rates; add a Settings field if more join
 // settings saved before the schedule was built in: add the schedule's missing drivers, fill an empty date / IC; never removes or changes what the user set
 function kLoanSeed(K) {
   // seed 3 (v1.41): name lists = the team's own settlement reports of 16/12/2026 (names, order, operator, RM/day) with the schedule's From/To/IC;
@@ -1994,9 +1996,12 @@ function kCompute(P, code) {
     inb = O.inb.map((t, i) => {
       const o = ov.inb && ov.inb[i] || {}, x = { ...t, no: i + 1 };
       if (inbMode === 'promo') {
-        const sell = t.sell != null ? t.sell : t.fare;
-        x.N = o.N != null ? o.N : Math.round(sell / (1 - I.disc / 100) / I.round) * I.round; x.O = o.O != null ? o.O : I.comm; x.Q = o.Q != null ? o.Q : I.disc;
-        x.P = -kRound(x.N * x.O / 100); x.R = -kRound(x.N * x.Q / 100); x.S = kRound(x.N + x.P + x.R);
+        // team's way (approved reports Sep–Dec 2026), per trip: system Fare = 65% of a rate-card price → promo: N = that normal price, 5% + 35%;
+        // any other fare (06:00–09:59, midnight, zone 8) is full price: N = Fare, 10% as the system. Fare 130 = SUV zone 4 full or luxury zone 1–3 promo → luxury operators only.
+        const F = t.fare || t.sell || 0, nrm = Math.round(F / (1 - I.disc / 100) / I.round) * I.round;
+        x.amb = F === 130; x.promo = o.T ? o.T === 'p' : K_INB_NORMAL.includes(nrm) && Math.abs(nrm * (1 - I.disc / 100) - F) <= 0.5 && (!x.amb || K_INB_LUX.test(code));
+        if (x.promo) { x.N = o.N != null ? o.N : nrm; x.O = I.comm; x.Q = I.disc; x.P = -kRound(x.N * x.O / 100); x.R = -kRound(x.N * x.Q / 100); x.S = kRound(x.N + x.P + x.R); }
+        else { x.N = o.N != null ? o.N : t.fare; x.O = t.pct || 10; x.Q = null; x.P = -kRound(x.N * x.O / 100); x.R = 0; x.S = kRound(x.N + x.P); }
       } else { x.N = t.fare; x.O = t.pct; x.P = -t.amt; x.S = t.pay; }
       return x;
     });
@@ -2007,6 +2012,8 @@ function kCompute(P, code) {
   const mult = ov.mult != null ? ov.mult : P.rng.days;
   let loanC = 0, items = [], inst = null;
   if (L.type === 'list') { const lt = x => norm(x).replace(/[^A-Z]/g, ''), od = ov.ldays || {}; const pd = kPeriodDays(P.rng); items = L.items.filter(it => clean(it[0])).map((it, i) => { const [n, a] = it, dates = new Set(O.trips.filter(t => kLoanHit(it, t) && kInLoan(it, t)).map(t => String(t.time || '').slice(0, 11))), auto = cfg.loanDays === 'trips' ? dates.size : pd.filter(d => (!it[2] || d >= it[2]) && (!it[3] || d <= it[3])).length, days = od[i] != null ? od[i] : auto; return [n, a, days === 0, days, kRound(a * days), auto]; }); loanC = items.reduce((a, x) => a + kC(x[4]), 0); }
+  // every name outside its loan dates (loan not started / ended, e.g. YEWNITED before 15/12/2026) → no loan block, as the team's 10-13/12 report
+  if (L.type === 'list' && cfg.loanDays !== 'trips' && items.length && items.every(x => !x[3] && !x[5])) { L = { type: 'none' }; items = []; loanC = 0; }
   if (L.type === 'inst') {
     const amount = ov.instAmount != null ? ov.instAmount : kRound(L.amount * mult);
     const prev = Object.entries(L.hist || {}).filter(([t]) => kTagKey(t) < kTagKey(P.rng.tag)).sort((a, b) => kTagKey(b[0]) - kTagKey(a[0]))[0];
@@ -2025,7 +2032,7 @@ function kCompute(P, code) {
     const sr = P.summary.rows.filter(x => x.op === code || x.op === cfg.label);
     if (sr.length) { const sf = sr.filter(x => /out/i.test(x.io)).reduce((a, x) => a + kC(x.fare), 0), ok = sf === sum(O.trips, 'fare'); checks.push({ ok, level: ok ? 'ok' : 'warn', label: 'Matches the Summary Report (Outbound fare)', detail: `${fmtC(sf)} vs ${fmtC(sum(O.trips, 'fare'))}` }); }
   }
-  if (inbMode === 'promo') checks.push({ ok: true, level: 'warn', label: 'Inbound uses promo rate (commission 5% + discount 35%) — check Fare Price', detail: inb.map(x => `${x.bk}: ${x.N}`).join(' · ') });
+  if (inbMode === 'promo') { const pr = inb.filter(x => x.promo), am = inb.filter(x => x.amb); checks.push({ ok: true, level: am.length ? 'warn' : 'info', label: `Inbound: ${pr.length} promo (normal price, 5% + 35%) · ${inb.length - pr.length} full price (10%)`, detail: inb.map(x => `${x.bk}: ${x.promo ? 'promo ' + x.N : 'full ' + x.N}`).join(' · ') + (am.length ? ` — fare 130 can be SUV full or luxury promo: check ${am.map(x => x.bk).join(', ')}` : '') }); }
   if (code === 'ALM' && P.alm) { const ok = P.alm.rows.length === rows.length; checks.push({ ok, level: ok ? 'ok' : 'warn', label: 'ALM Integration trip count = ALM report', detail: `${P.alm.rows.length} vs ${rows.length}` }); }
   { const ns = items.filter(x => x[2]); if (ns.length) checks.push({ level: 'warn', ok: false, label: `Loan: ${ns.length} names get 0 days (${cfg.loanDays === 'trips' ? 'no trips in this period' : 'outside their loan dates'}) — not deducted (red in Excel)`, detail: ns.map(x => x[0]).join(', ') + ' — check whether to deduct or add (you can change the day count below)' }); }
   return { loan: L,  code, cfg, rows, inb, inbMode, items, inst, mult, mainC, inbC, loanC, bankC, checks, hasBank: !!(inb.length || L.type !== 'none') };
@@ -2053,9 +2060,8 @@ async function genKlia(P, code, kind) {
   const wb = new ExcelJS.Workbook(), ws = tplSheet(wb, 'OperatorSettlementDetailsReport', isALM ? KTPL.KA : D, { fitTall: true });
   if (D.defColW) ws.properties.defaultColWidth = D.defColW;
   rows(ws, D, 1, 5, 1);
-  ws.getCell('D2').value = P.ops[code].company; // plain file: date only, as the approved 16/12 report ("16 Dec 2026"; several days "10 Dec 2026 - 13 Dec 2026"); complete file keeps the system's full range
-  const dOnly = o => `${pad(o.d)} ${'JanFebMarAprMayJunJulAugSepOctNovDec'.substr((o.m - 1) * 3, 3)} ${o.y}`;
-  ws.getCell('D3').value = kind === 'name' ? (P.rng.days > 1 ? `${dOnly(P.rng.from)} - ${dOnly(P.rng.to)}` : dOnly(P.rng.from)) : P.rng.text;
+  ws.getCell('D2').value = P.ops[code].company;
+  ws.getCell('D3').value = P.rng.text;   // both files: full system range, as every approved report 02/11–16/12/2026 (16/12 date-only files were the odd ones out)
   const RT = isALM ? KTPL.KA : D;
   const dataRow = (r, src, T) => { rows(ws, T, src, src, r, { values: false }); };
   const put = (v, rr) => Object.entries(v).forEach(([k, val]) => { if (val !== null && val !== undefined && !(isName && colN(k) > K_NMAX)) ws.getCell(k + rr).value = val; });
@@ -2075,7 +2081,7 @@ async function genKlia(P, code, kind) {
   let totRef = t;
   // ---- inbound block
   if (C.inb.length) {
-    const promo = C.inbMode === 'promo', T = isALM ? KTPL.KA : promo ? KTPL.KI : KTPL.KR;
+    const promo = C.inb.some(x => x.promo), T = isALM ? KTPL.KA : promo ? KTPL.KI : KTPL.KR;
     const base = isALM ? 529 : promo ? 24 : 37;  // title row in template
     rows(ws, T, base, base + 2, r + 1);     // title + 2 header rows
     let ir = r + 4; const i1 = ir;
@@ -2084,7 +2090,7 @@ async function genKlia(P, code, kind) {
       const src = base + 3 + (isALM && ir > i1 ? 1 : 0); rows(ws, T, src, src, ir, { values: false });
       const v = { B: x.no, C: x.time, E: x.bk, F: x.tk, G: x.drv, I: x.ic, J: x.taxi, K: x.dest, T: x.appr, U: x.ref, V: x.sell };
       if (isALM) { v.S = x.S; }
-      else if (promo) { v.N = x.N; v.O = x.O; v.Q = x.Q; ws.getCell('P' + ir).value = fx(`-N${ir}*O${ir}%`, x.P); ws.getCell('R' + ir).value = fx(`-N${ir}*Q${ir}%`, x.R); ws.getCell('S' + ir).value = fx(`N${ir}+P${ir}+R${ir}`, x.S); }
+      else if (promo) { v.N = x.N; v.O = x.O; ws.getCell('P' + ir).value = fx(`-N${ir}*O${ir}%`, x.P); if (x.promo) { v.Q = x.Q; ws.getCell('R' + ir).value = fx(`-N${ir}*Q${ir}%`, x.R); } ws.getCell('S' + ir).value = fx(`N${ir}+P${ir}+R${ir}`, x.S); }
       else { v.N = x.N; v.O = x.O; v.P = x.P; v.S = x.S; }
       put(v, ir);
       ir++;
@@ -2240,7 +2246,7 @@ function kCard(P, C) {
   let loan = '';
   if (L.type === 'list') loan = `<h4>Loan (list) · deducted by working days</h4><p class="hint">Working days = number of dates the driver has trips in this period (detected automatically from the name). 0 days = not deducted. You can change the day count if needed.</p><table class="t dense"><tr><th>Name</th><th class="r">Per day</th><th class="r">Working days</th><th class="r">Deducted</th><th></th></tr>${L.items.map(([n, a], i) => `<tr${C.items[i] && C.items[i][2] ? ' style="background:#ffe0e0" title="No sales in this period — check deduct/add"' : ''}><td><input class="in w" data-act="kitem" data-c="${code}" data-i="${i}" data-f="0" value="${esc(n)}"${C.items[i] && C.items[i][2] ? ' style="color:#c00;font-weight:700"' : ''}></td><td class="r"><input class="in" size="6" type="number" step="0.01" data-act="kitem" data-c="${code}" data-i="${i}" data-f="1" value="${a}"></td><td class="r"><input class="in" size="3" type="number" min="0" data-act="kldays" data-c="${code}" data-i="${i}" value="${C.items[i] ? C.items[i][3] : 0}" title="Detected: ${C.items[i] ? C.items[i][5] : 0} days"></td><td class="r">${C.items[i] ? C.items[i][4].toFixed(2) : '0.00'}</td><td><button class="x" data-act="kitemdel" data-c="${code}" data-i="${i}">×</button></td></tr>`).join('')}</table><div class="row"><button class="btn sm" data-act="kitemadd" data-c="${code}">+ Name</button></div>`;
   if (L.type === 'inst') loan = `<h4>Loan installment</h4><div class="row"><label class="fld">Installment (RM)<input class="in" type="number" step="0.01" data-act="kinst" data-c="${code}" data-f="instAmount" value="${C.inst.amount}"></label><label class="fld">Cumulative paid<input class="in" type="number" step="0.01" data-act="kinst" data-c="${code}" data-f="paid" value="${C.inst.paid}"></label><label class="fld">Loan amount<input class="in" type="number" step="0.01" data-act="kinstcfg" data-c="${code}" data-f="total" value="${C.inst.total}"></label><label class="fld">Deficit<input class="in" type="number" step="0.01" data-act="kinst" data-c="${code}" data-f="deficit" value="${C.inst.deficit}"></label><label class="fld">Cumulative deficit<input class="in" type="number" step="0.01" data-act="kinst" data-c="${code}" data-f="cumDeficit" value="${C.inst.cumDeficit}"></label></div><p class="hint">Cumulative is calculated automatically = previous period cumulative + instalment (${C.inst.paid.toLocaleString()} / ${C.inst.total.toLocaleString()}). Saved when the file is downloaded.</p>`;
-  const inb = C.inb.length && C.code !== 'ALM' ? `<h4>Inbound (${C.inb.length})</h4><div class="row"><label class="fld">Method<select class="in" data-act="kinbmode" data-c="${code}"><option value="promo" ${C.inbMode === 'promo' ? 'selected' : ''}>Promo: commission 5% + discount 35%</option><option value="raw" ${C.inbMode === 'raw' ? 'selected' : ''}>As in system raw</option></select></label></div><table class="t dense"><tr><th>Booking</th><th class="r">Selling</th><th class="r">Fare Price</th><th class="r">Commission %</th>${C.inbMode === 'promo' ? '<th class="r">Discount %</th>' : ''}<th class="r">Payable</th></tr>${C.inb.map((x, i) => `<tr><td>${esc(x.bk)}</td><td class="r">${x.sell}</td><td class="r">${C.inbMode === 'promo' ? `<input class="in" size="7" type="number" step="0.01" data-act="kinb" data-c="${code}" data-i="${i}" data-f="N" value="${x.N}">` : x.N}</td><td class="r">${x.O}</td>${C.inbMode === 'promo' ? `<td class="r">${x.Q}</td>` : ''}<td class="r">${x.S.toFixed(2)}</td></tr>`).join('')}</table>` : C.code === 'ALM' && C.inb.length ? `<h4>Inbound / korporat (${S.setK.corp.join(', ')}) — ${C.inb.length} trips deducted: ${fmtC(C.inbC)}</h4>` : '';
+  const inb = C.inb.length && C.code !== 'ALM' ? `<h4>Inbound (${C.inb.length})</h4><div class="row"><label class="fld">Method<select class="in" data-act="kinbmode" data-c="${code}"><option value="promo" ${C.inbMode === 'promo' ? 'selected' : ''}>Team method: promo trips 5% + 35% on normal price, full-price trips 10%</option><option value="raw" ${C.inbMode === 'raw' ? 'selected' : ''}>As in system raw</option></select></label></div><table class="t dense"><tr><th>Booking</th><th class="r">Selling</th><th class="r">Fare Price</th>${C.inbMode === 'promo' ? '<th>Type</th>' : ''}<th class="r">Commission %</th>${C.inbMode === 'promo' ? '<th class="r">Discount %</th>' : ''}<th class="r">Payable</th></tr>${C.inb.map((x, i) => `<tr><td>${esc(x.bk)}</td><td class="r">${x.sell}</td><td class="r">${C.inbMode === 'promo' ? `<input class="in" size="7" type="number" step="0.01" data-act="kinb" data-c="${code}" data-i="${i}" data-f="N" value="${x.N}">` : x.N}</td>${C.inbMode === 'promo' ? `<td><select class="in" data-act="kinb" data-c="${code}" data-i="${i}" data-f="T"><option value="p" ${x.promo ? 'selected' : ''}>Promo</option><option value="f" ${x.promo ? '' : 'selected'}>Full price</option></select>${x.amb ? ' ⚠' : ''}</td>` : ''}<td class="r">${x.O}</td>${C.inbMode === 'promo' ? `<td class="r">${x.Q ?? ''}</td>` : ''}<td class="r">${x.S.toFixed(2)}</td></tr>`).join('')}</table>` : C.code === 'ALM' && C.inb.length ? `<h4>Inbound / korporat (${S.setK.corp.join(', ')}) — ${C.inb.length} trips deducted: ${fmtC(C.inbC)}</h4>` : '';
   const has = C.cfg.loan && C.cfg.loan.type !== 'none', sw = has ? `<label class="chk"><input type="checkbox" data-act="knoloan" data-c="${code}" ${C.loan.type !== 'none' ? 'checked' : ''}> Deduct loan in this settlement (${C.cfg.loan.type === 'list' ? 'name list' : 'installment'})</label>` : '';
   return `<section class="card"><h3>${esc(C.cfg.label)} <span class="pill ${good ? 'okp' : 'warnp'}">${good ? '✓' : '⚠'} ${esc(P.rng.tag)}</span> <small class="muted">${esc(P.ops[C.code].file || '')}</small></h3>
   <div class="stats">${stat('Trip', C.rows.length)}${stat('Payable', fmtC(C.mainC))}${C.inb.length ? stat('Inbound', fmtC(C.inbC)) : ''}${C.loanC ? stat('Loan', fmtC(-C.loanC)) : ''}${stat(C.hasBank ? 'TOTAL BANK IN' : 'Bank-in (total S)', fmtC(C.bankC), 'hl')}</div>
@@ -2306,7 +2312,7 @@ document.addEventListener('change', async e => {
   else if (a === 'kinstcfg') { const op = kOp(c); if (op.loan.type !== 'inst') Object.assign(op.loan, { type: 'inst', hist: op.loan.hist || {}, deficit: op.loan.deficit || 0, cumDeficit: op.loan.cumDeficit || 0 }); op.loan[t.dataset.f] = isNaN(fv) ? 0 : fv; await DB.set('setK', S.setK); }
   else if (a === 'knoloan') { if (t.checked) delete ov.noLoan; else ov.noLoan = true; }
   else if (a === 'kinbmode') ov.inbMode = t.value;
-  else if (a === 'kinb') { ov.inb = ov.inb || []; ov.inb[+t.dataset.i] = { ...(ov.inb[+t.dataset.i] || {}), [t.dataset.f]: isNaN(fv) ? null : fv }; }
+  else if (a === 'kinb') { ov.inb = ov.inb || []; const f = t.dataset.f, i = +t.dataset.i; ov.inb[i] = { ...(ov.inb[i] || {}), [f]: f === 'T' ? t.value : isNaN(fv) ? null : fv }; if (f === 'T') delete ov.inb[i].N; }
   else if (a === 'kop') {
     const op = S.setK.ops[+t.dataset.i], f = t.dataset.f;
     if (f === 'rates') op.rates = t.value.split(/[,\s]+/).map(Number).filter(x => !isNaN(x) && x > 0);
@@ -9301,7 +9307,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.43';
+const SE_VER = 'v1.44';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
