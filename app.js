@@ -1777,13 +1777,13 @@ const DEF_SETK = {
   corp: ['MBB'],
   ops: [
     { code: 'ALM', label: 'ALM', rc: '', mode: 'value', loan: { type: 'none' } },
-    { code: 'EFXTRANSPORT', label: 'EFX', rc: 'EFX', mode: 'formula', loan: { type: 'inst', amount: 1100, total: 32777.78, paid: 15400, hist: { '14102026': 15400 }, deficit: 0, cumDeficit: 0 } },
+    { code: 'EFXTRANSPORT', label: 'EFX', rc: 'EFX', mode: 'formula', loan: { type: 'inst', amount: 725, total: 21715.28, paid: 10875, hist: { '15122026': 10875 }, deficit: 0, cumDeficit: 0 } },
     { code: 'GAPTEK', label: 'GAPTEK', rc: 'GTK', mode: 'value', loan: { type: 'none' } },
-    { code: 'GEMBIRACESB', label: 'GEMBIRACE', aka: 'CITY EXEC', rc: 'CET', mode: 'formula', loan: { type: 'list', items: [['MUHAMMAD AMINULLAH', 16, '2026-09-07', '2027-09-06', '871109085081'], ['MUHAMMAD ATHUF', 16, '2026-09-07', '2027-09-06', '890126045085'], ['MOHAMMAD FARID', 32, '2026-09-09', '2027-09-08', '920210025663'], ['MOHD NORAZIZI', 16, '2026-09-09', '2027-09-08', '820629035723'], ['MOHD FAIRUZ', 16, '2026-09-09', '2027-09-08', '870913085029'], ['NORHISHAM', 30, '2026-09-09', '2027-03-07', '710706085269'], ['AHMAD NAZRI', 30, '2026-12-08', '2027-06-05', '700306055045']] } },
+    { code: 'GEMBIRACESB', label: 'GEMBIRACE', aka: 'CITY EXEC', rc: 'CET', mode: 'formula', loan: { type: 'list', items: [['MUHAMMAD AMINULLAH', 16, '2026-09-07', '2027-09-06', '871109085081'], ['MUHAMMAD ATHUF', 16, '2026-09-07', '2027-09-06', '890126045085'], ['MOHAMMAD FARID', 32, '2026-09-09', '2027-09-08', '920210025663'], ['MOHD NORAZIZI', 16, '2026-09-09', '2027-09-08', '820629035723'], ['MOHD FAIRUZ', 16, '2026-09-09', '2027-09-08', '870913085029'], ['NORHISHAM', 30, '2026-09-09', '2027-03-07', '710706085269']] }, loanDays: 'trips' },
     { code: 'GEMBIRASAING', label: 'GEMBIRASAING', rc: 'GBR', mode: 'formula', loan: { type: 'none' } },
     { code: 'KLASSSERVIS', label: 'KLASSERVIS', rc: 'KLS', mode: 'formula', rates: [9], formulaFirst: true, loan: { type: 'none' } },
     { code: 'PUJANGGA', label: 'PUJANGGA', rc: 'PJG', mode: 'formula', loan: { type: 'list', items: [['CHIN CHEE MING', 32, '2026-08-08', '2027-08-07', '710919105761'], ['AHMAD FUDHAIL', 32, '2026-09-07', '2027-09-06', '940404095035'], ['MOHAMAD AZHAR', 32, '2026-09-17', '2027-09-16', '930308146497'], ['MD FAKRULRAZEY', 32, '2026-09-17', '2027-09-16', '880506435457'], ['MOHD SAAD', 32, '2026-09-24', '2027-09-23', '850830025903']] } },
-    { code: 'SUNLIGHT', label: 'SUNLIGHT', rc: 'SNL', mode: 'formula', loan: { type: 'list', items: [['ZAMZAIDDY', 32, '2026-08-08', '2027-08-07', '680803035525'], ['MOHD NAZRIN', 16, '2026-08-08', '2027-08-07', '880401145285'], ['MUHAMMAD NOR HAFIZI', 16, '2026-08-08', '2027-08-07', '890324065183'], ['MOHD HANAFI', 64, '2026-08-08', '2027-08-07', '841129086033'], ['AZHAR BIN ISMAIL', 32, '2026-08-12', '2027-08-11', '711123025437'], ['MOHD RADZUAN ', 32, '2026-09-07', '2027-09-06', '811001086053'], ['MOHD RIZAL', 32, '2026-09-07', '2027-09-06', '821118105325'], ['ISMAIL BIN BUDIN', 32, '2026-09-21', '2027-09-20', '620224715011'], ['AZHAN BIN AHMAD ZAHRI', 32, '2026-09-24', '2027-09-23', '750914025953'], ['MAZ RIZAN', 60, '2026-10-14', '2027-04-11', '800416105873'], ['KAMARUDDIN BIN HASHIM', 16, '2026-11-18', '2027-11-17', '550312085063'], ['NORHISHAM BIN MOHD FAUZI', 30, '2026-12-08', '2027-06-05', '730619105709'], ['MOHD GHAZALI', 30, '2026-11-26', '2027-05-24', '630817085915'], ['MOHD SOLEHIN', 16, '2026-11-26', '2027-11-25', '880421115585'], ['KHARUDDIN BIN CHE ROMAN', 32, '2026-11-18', '2027-11-17', '680513085903']] } },
+    { code: 'SUNLIGHT', label: 'SUNLIGHT', rc: 'SNL', mode: 'formula', loan: { type: 'list', items: [['ZAMZAIDDY', 32, '2026-08-08', '2027-08-07', '680803035525'], ['MOHD NAZRIN', 16, '2026-08-08', '2027-08-07', '880401145285'], ['MUHAMMAD NOR HAFIZI', 16, '2026-08-08', '2027-08-07', '890324065183'], ['MOHD HANAFI', 64, '2026-08-08', '2027-08-07', '841129086033'], ['AZHAR BIN ISMAIL', 32, '2026-08-12', '2027-08-11', '711123025437'], ['MOHD RADZUAN ', 32, '2026-09-07', '2027-09-06', '811001086053'], ['MOHD RIZAL', 32, '2026-09-07', '2027-09-06', '821118105325'], ['ISMAIL BIN BUDIN', 32, '2026-09-21', '2027-09-20', '620224715011'], ['AZHAN BIN AHMAD ZAHRI', 32, '2026-09-24', '2027-09-23', '750914025953'], ['MAZ RIZAN', 60, '2026-10-14', '2027-04-11', '800416105873'], ['KAMARUDDIN', 16, '2026-11-18', '2027-11-17', '550312085063'], ['KHARUDDIN', 32, '2026-11-18', '2027-11-17', '680513085903'], ['MOHD GHAZALI BIN HASAN', 30, '2026-11-26', '2027-05-24', '630817085915'], ['MOHD SOLEHIN BIN SALLEH', 16, '2026-11-26', '2027-11-25', '880421115585'], ['NORHISHAM BIN MOHD FAUZI', 30, '2026-12-08', '2027-06-05', '730619105709'], ['AHMAD NAZRI BIN JIDIN', 30, '2026-12-08', '2027-06-05', '700306055045']] } },
     { code: 'YEWNITED', label: 'YEWNITED', rc: 'YTD', mode: 'formula', loan: { type: 'list', items: [['LAM CHEE WEI', 32, '2026-12-15', '2027-12-14', '750603145069'], ['HOW KOK WAI', 32, '2026-12-15', '2027-12-14', '870528565333']] } }
   ],
   rcOrder: ['YTD', 'SNL', 'PJG', 'KLS', 'GBR', 'CET', 'GTK', 'EFX'],
@@ -1792,15 +1792,12 @@ const DEF_SETK = {
 let kSel = null;
 // settings saved before the schedule was built in: add the schedule's missing drivers, fill an empty date / IC; never removes or changes what the user set
 function kLoanSeed(K) {
-  if (K.loanSeed >= 2) return;
-  // seed 2: names as the sales report / system spells them (MOHAMAD AZHAR) — same IC, same name by kSameName, so only the spelling changes
-  if (K.loanSeed === 1) { DEF_SETK.ops.forEach(d => { const o = d.loan.type === 'list' && K.ops.find(x => x.code === d.code); if (!o || o.loan.type !== 'list') return;
-    d.loan.items.forEach(n => { const m = o.loan.items.find(x => n[4] && kIc(x[4]) === n[4] && x[0] !== n[0] && kSameName(x[0], n[0])); if (m) m[0] = n[0]; }); }); K.loanSeed = 2; DB.set('setK', K); return; }
-  K.loanSeed = 2;
-  DEF_SETK.ops.forEach(d => { const o = d.loan.type === 'list' && K.ops.find(x => x.code === d.code); if (!o) return;
-    if (o.loan.type === 'none') o.loan = { type: 'list', items: [] }; if (o.loan.type !== 'list') return;
-    d.loan.items.forEach(n => { const m = o.loan.items.find(x => (x[4] && x[4] === n[4]) || kSameName(x[0], n[0]));
-      if (!m) o.loan.items.push([...n]); else for (let i = 2; i <= 4; i++) if (!m[i]) m[i] = n[i]; }); });
+  // seed 3 (v1.41): name lists = the team's own settlement reports of 16/12/2026 (names, order, operator, RM/day) with the schedule's From/To/IC;
+  // replaces older browser lists (blank rows, AHMAD NAZRI under GEMBIRACE, MOHAMMAD AZHAR, reordered); EFX old default loan → the new loan. Later edits / dropped reports stay.
+  if (K.loanSeed >= 3) return; K.loanSeed = 3;
+  DEF_SETK.ops.forEach(d => { const o = K.ops.find(x => x.code === d.code); if (!o) return; if (o.loanDays == null && d.loanDays) o.loanDays = d.loanDays;
+    if (d.loan.type === 'list') o.loan = JSON.parse(JSON.stringify(d.loan));
+    else if (d.loan.type === 'inst' && (!o.loan || o.loan.type !== 'inst' || +o.loan.total === 32777.78)) o.loan = JSON.parse(JSON.stringify(d.loan)); });
   DB.set('setK', K);
 }
 // raw cell value exactly as stored (no whitespace cleaning — names/addresses keep their spacing and line breaks)
@@ -1829,6 +1826,8 @@ function kHeader(ws, r) { const h = {}, n = ws.getRow(r).cellCount; for (let c =
 function kPeriod(rng) {
   S.K = S.K || { periods: {} };
   const P = S.K.periods[rng.tag] = S.K.periods[rng.tag] || { rng, ops: {}, alm: null, summary: null, ov: {} };
+  // header D3 = the system's full range ("16 Dec 2026 12:00:00 AM - 17 Dec 2026 12:00:00 AM"), whichever file was dropped first (ALM Integration has the date only)
+  if (/ - /.test(rng.text) && !/ - /.test(P.rng.text)) P.rng = rng;
   kSel = rng.tag; return P;
 }
 async function ingestKlia(file, wb, chip) {
@@ -1978,6 +1977,8 @@ const kOp = code => S.setK.ops.find(o => o.code === code);
 const kRound = v => Math.round((Math.abs(v) + 1e-9) * 100) / 100 * Math.sign(v);   // Excel ROUND(x,2)
 const kC = v => Math.round(v * 100 + (v < 0 ? -1e-7 : 1e-7));                       // to sen
 const kNum = v => (typeof v === 'number' && Number.isInteger(v)) ? v : v;
+// days of the settlement period as YYYY-MM-DD (loan "every day" counts these inside the driver's From/To)
+const kPeriodDays = rng => { if (!rng || !rng.from) return []; const a = Date.UTC(rng.from.y, rng.from.m - 1, rng.from.d); return Array.from({ length: rng.days || 1 }, (_, i) => new Date(a + i * 86400000).toISOString().slice(0, 10)); };
 function kCompute(P, code) {
   const O = P.ops[code], cfg = kOp(code), ov = (P.ov[code] = P.ov[code] || {});
   const isF = t => cfg.mode === 'formula' && (!cfg.rates || !cfg.rates.length || cfg.rates.includes(t.pct));
@@ -2001,9 +2002,11 @@ function kCompute(P, code) {
     });
   }
   const inbC = inb.reduce((a, r) => a + kC(r.S), 0);
-  const L = ov.noLoan ? { type: 'none' } : (cfg.loan || { type: 'none' }), mult = ov.mult != null ? ov.mult : P.rng.days;
+  let L = ov.noLoan ? { type: 'none' } : (cfg.loan || { type: 'none' });
+  if (L.type === 'list' && !(L.items || []).some(it => clean(it[0]))) L = { type: 'none' };
+  const mult = ov.mult != null ? ov.mult : P.rng.days;
   let loanC = 0, items = [], inst = null;
-  if (L.type === 'list') { const lt = x => norm(x).replace(/[^A-Z]/g, ''), od = ov.ldays || {}; items = L.items.map((it, i) => { const [n, a] = it, dates = new Set(O.trips.filter(t => kLoanHit(it, t) && kInLoan(it, t)).map(t => String(t.time || '').slice(0, 11))), auto = dates.size, days = od[i] != null ? od[i] : auto; return [n, a, days === 0, days, kRound(a * days), auto]; }); loanC = items.reduce((a, x) => a + kC(x[4]), 0); }
+  if (L.type === 'list') { const lt = x => norm(x).replace(/[^A-Z]/g, ''), od = ov.ldays || {}; const pd = kPeriodDays(P.rng); items = L.items.filter(it => clean(it[0])).map((it, i) => { const [n, a] = it, dates = new Set(O.trips.filter(t => kLoanHit(it, t) && kInLoan(it, t)).map(t => String(t.time || '').slice(0, 11))), auto = cfg.loanDays === 'trips' ? dates.size : pd.filter(d => (!it[2] || d >= it[2]) && (!it[3] || d <= it[3])).length, days = od[i] != null ? od[i] : auto; return [n, a, days === 0, days, kRound(a * days), auto]; }); loanC = items.reduce((a, x) => a + kC(x[4]), 0); }
   if (L.type === 'inst') {
     const amount = ov.instAmount != null ? ov.instAmount : kRound(L.amount * mult);
     const prev = Object.entries(L.hist || {}).filter(([t]) => kTagKey(t) < kTagKey(P.rng.tag)).sort((a, b) => kTagKey(b[0]) - kTagKey(a[0]))[0];
@@ -2024,7 +2027,7 @@ function kCompute(P, code) {
   }
   if (inbMode === 'promo') checks.push({ ok: true, level: 'warn', label: 'Inbound uses promo rate (commission 5% + discount 35%) — check Fare Price', detail: inb.map(x => `${x.bk}: ${x.N}`).join(' · ') });
   if (code === 'ALM' && P.alm) { const ok = P.alm.rows.length === rows.length; checks.push({ ok, level: ok ? 'ok' : 'warn', label: 'ALM Integration trip count = ALM report', detail: `${P.alm.rows.length} vs ${rows.length}` }); }
-  { const ns = items.filter(x => x[2]); if (ns.length) checks.push({ level: 'warn', ok: false, label: `Loan: ${ns.length} names have no sales in this period — 0 days, not deducted (red in Excel)`, detail: ns.map(x => x[0]).join(', ') + ' — check whether to deduct or add (you can change the day count below)' }); }
+  { const ns = items.filter(x => x[2]); if (ns.length) checks.push({ level: 'warn', ok: false, label: `Loan: ${ns.length} names get 0 days (${cfg.loanDays === 'trips' ? 'no trips in this period' : 'outside their loan dates'}) — not deducted (red in Excel)`, detail: ns.map(x => x[0]).join(', ') + ' — check whether to deduct or add (you can change the day count below)' }); }
   return { loan: L,  code, cfg, rows, inb, inbMode, items, inst, mult, mainC, inbC, loanC, bankC, checks, hasBank: !!(inb.length || L.type !== 'none') };
 }
 const kTagKey = t => { const m = /(\d{2})(\d{2})(\d{4})$/.exec(t); return m ? +(m[3] + m[2] + m[1]) * 100 + (/-/.test(t) ? 0 : 1) : 0; };
@@ -2050,7 +2053,9 @@ async function genKlia(P, code, kind) {
   const wb = new ExcelJS.Workbook(), ws = tplSheet(wb, 'OperatorSettlementDetailsReport', isALM ? KTPL.KA : D, { fitTall: true });
   if (D.defColW) ws.properties.defaultColWidth = D.defColW;
   rows(ws, D, 1, 5, 1);
-  ws.getCell('D2').value = P.ops[code].company; ws.getCell('D3').value = P.rng.text;
+  ws.getCell('D2').value = P.ops[code].company; // plain file: date only, as the approved 16/12 report ("16 Dec 2026"; several days "10 Dec 2026 - 13 Dec 2026"); complete file keeps the system's full range
+  const dOnly = o => `${pad(o.d)} ${'JanFebMarAprMayJunJulAugSepOctNovDec'.substr((o.m - 1) * 3, 3)} ${o.y}`;
+  ws.getCell('D3').value = kind === 'name' ? (P.rng.days > 1 ? `${dOnly(P.rng.from)} - ${dOnly(P.rng.to)}` : dOnly(P.rng.from)) : P.rng.text;
   const RT = isALM ? KTPL.KA : D;
   const dataRow = (r, src, T) => { rows(ws, T, src, src, r, { values: false }); };
   const put = (v, rr) => Object.entries(v).forEach(([k, val]) => { if (val !== null && val !== undefined && !(isName && colN(k) > K_NMAX)) ws.getCell(k + rr).value = val; });
@@ -2113,12 +2118,14 @@ async function genKlia(P, code, kind) {
     r = s + 6;
   } else if (L.type === 'list') {
     // own loan-block format per operator when available (e.g. SUNLIGHT uses Arial + its own row heights)
-    const LT = KTPL['KL_' + code] || KTPL.KL, M = LT.meta, s = r + 1, n = C.items.length, tot = s + 1 + n, less = tot + 1, tn = M.last - M.first + 1;
+    // a driver with 2+ days (multi-day period or catch-up): the team adds G Total repayment = E×F and Less: = ΣG, without the TOTAL row
+    const LT = KTPL['KL_' + code] || KTPL.KL, M = LT.meta, s = r + 1, n = C.items.length, multi = C.items.some(x => x[3] > 1), tot = s + 1 + n, less = multi ? tot : tot + 1, tn = M.last - M.first + 1;
     // layout: B No. | C:D Name (merged, full width) | E NO. Deduction day | F Daily repayment;  TOTAL (days) ;  Less: = Σ days × daily (0 days = not deducted)
     rows(ws, LT, M.hdr - 1, M.hdr, r);
     const cp = (to, from) => { const c = ws.getCell(to); c.style = clone(ws.getCell(from).style); return c; }, ctr = c => { c.alignment = { ...(c.alignment || {}), horizontal: 'center', vertical: 'middle', wrapText: true }; return c; };
     cp('F' + s, 'E' + s); ctr(ws.getCell('E' + s)).value = 'NO.\nDeduction day'; ctr(ws.getCell('F' + s)).value = 'Daily\nrepayment'; ws.getRow(s).height = Math.max(ws.getRow(s).height || 0, (ws.getRow(s + 1).height || 46) * 1.6);
-    ws.getCell('S' + s).value = fx(`-F${less}`, -C.loanC / 100);
+    ws.getCell('S' + s).value = fx(`-${multi ? 'G' : 'F'}${less}`, -C.loanC / 100);
+    if (multi) { cp('G' + s, 'F' + s); ctr(ws.getCell('G' + s)).value = 'Total\nrepayment'; }
     C.items.forEach(([nm, daily, , days], i) => {
       const rr = s + 1 + i, src = i === n - 1 && n > 1 ? M.last : M.first + Math.min(i, tn - 2);
       rows(ws, LT, src, src, rr);
@@ -2127,15 +2134,17 @@ async function genKlia(P, code, kind) {
       cp('F' + rr, 'E' + rr); cp('D' + rr, 'C' + rr); ws.mergeCells(`C${rr}:D${rr}`);
       ws.getCell('B' + rr).value = i + 1; ws.getCell('C' + rr).value = nm;
       const d = cp('E' + rr, 'B' + rr); d.value = days; ctr(d); ws.getCell('F' + rr).value = daily;
+      if (multi) cp('G' + rr, 'F' + rr).value = fx(`E${rr}*F${rr}`, kRound(days * daily));
       if (C.items[i][2]) ['B', 'C', 'E', 'F'].forEach(k => { const c = ws.getCell(k + rr); c.font = { ...(c.font || {}), color: { argb: 'FFFF0000' }, bold: true }; });
     });
     if (!n) { ws.getCell('R' + s).value = null; }
-    ['B', 'C', 'D', 'E', 'F'].forEach(k => { cp(k + tot, k + s).value = null; }); ws.mergeCells(`C${tot}:D${tot}`);
+    if (!multi) { ['B', 'C', 'D', 'E', 'F'].forEach(k => { cp(k + tot, k + s).value = null; }); ws.mergeCells(`C${tot}:D${tot}`);
     ctr(ws.getCell('C' + tot)).value = 'TOTAL'; ['C', 'E'].forEach(k => { const c = ws.getCell(k + tot); c.font = { ...(c.font || {}), bold: true }; });
-    const td = ctr(ws.getCell('E' + tot)); td.value = fx(`SUM(E${s + 1}:E${tot - 1})`, C.items.reduce((a, x) => a + x[3], 0)); td.numFmt = '0';
+    const td = ctr(ws.getCell('E' + tot)); td.value = fx(`SUM(E${s + 1}:E${tot - 1})`, C.items.reduce((a, x) => a + x[3], 0)); td.numFmt = '0'; }
     rows(ws, LT, M.less, M.sign - 1, less);
     cp('F' + less, 'E' + less); { const e = cp('E' + less, 'F' + less), B = { style: 'thin' }; e.value = null; e.border = { top: B, left: B, bottom: B, right: B }; }
-    ws.getCell('F' + less).value = n ? fx(`SUMPRODUCT(E${s + 1}:E${tot - 1},F${s + 1}:F${tot - 1})`, C.loanC / 100) : 0;
+    if (multi) { ws.getCell('F' + less).value = null; cp('G' + less, 'F' + less).value = fx(`SUM(G${s + 1}:G${tot - 1})`, C.loanC / 100); }
+    else ws.getCell('F' + less).value = n ? fx(`SUMPRODUCT(E${s + 1}:E${tot - 1},F${s + 1}:F${tot - 1})`, C.loanC / 100) : 0;
     r = less + (M.sign - M.less);
   } else if (!C.inb.length) r = t + 2;
   // ---- signatures
@@ -2237,7 +2246,7 @@ function kLoanSet() {
   const list = (c, L) => `<table class="t dense"><tr><th>Name</th><th class="r">RM per day</th><th>From</th><th>To</th><th>IC</th><th></th></tr>${(L.items || []).map(([n, a, f, t, ic], i) => `<tr><td><input class="in w" data-act="kitem" data-c="${c}" data-i="${i}" data-f="0" value="${esc(n)}"></td><td class="r"><input class="in" size="7" type="number" step="0.01" data-act="kitem" data-c="${c}" data-i="${i}" data-f="1" value="${a}"></td><td><input class="in" type="date" data-act="kitem" data-c="${c}" data-i="${i}" data-f="2" value="${esc(f || '')}"></td><td><input class="in" type="date" data-act="kitem" data-c="${c}" data-i="${i}" data-f="3" value="${esc(t || '')}"></td><td><input class="in" size="13" data-act="kitem" data-c="${c}" data-i="${i}" data-f="4" value="${esc(ic || '')}" title="Driver IC — when filled, trips are matched by IC instead of name"></td><td><button class="x" data-act="kitemdel" data-c="${c}" data-i="${i}">×</button></td></tr>`).join('')}</table><div class="row"><button class="btn sm" data-act="kitemadd" data-c="${c}">+ Name</button></div>`;
   const inst = (c, L) => `<div class="row">${[['amount', 'Installment per period (RM)'], ['total', 'Loan amount (RM)']].map(([f, l]) => `<label class="fld">${l}<input class="in" type="number" step="0.01" data-act="kinstcfg" data-c="${c}" data-f="${f}" value="${L[f] || 0}"></label>`).join('')}</div>`;
   return `<section class="card"><h3>KLIA — loan amounts</h3><p class="hint"><b>Drop the KLIA Drivers Loan Schedule (xlsx)</b> on any page to update these lists: RM per day = repayment ÷ repayment days, From/To = start/end date, IC = trips matched by driver IC. Every operator is listed, new ones too (added automatically when their raw file comes in). <b>+ Name</b> = loan by name list (RM per working day) · fill <b>Installment</b> = loan by installment. Each settlement has a <b>Deduct loan</b> tick per operator, so you choose there whether it goes in.</p>${S.setK.ops.map((o, i) => { const c = esc(o.code), L = o.loan = o.loan || { type: 'none' };
-    return `<h4>${esc(o.label)} <small class="muted">${c}</small> <select class="in" data-act="kop" data-i="${i}" data-f="loan"><option value="none" ${L.type === 'none' ? 'selected' : ''}>no loan</option><option value="list" ${L.type === 'list' ? 'selected' : ''}>name list</option><option value="inst" ${L.type === 'inst' ? 'selected' : ''}>installment</option></select></h4>`
+    return `<h4>${esc(o.label)} <small class="muted">${c}</small> <select class="in" data-act="kop" data-i="${i}" data-f="loan"><option value="none" ${L.type === 'none' ? 'selected' : ''}>no loan</option><option value="list" ${L.type === 'list' ? 'selected' : ''}>name list</option><option value="inst" ${L.type === 'inst' ? 'selected' : ''}>installment</option></select>${L.type === 'list' ? ` <select class="in" data-act="kop" data-i="${i}" data-f="loanDays" title="How many days each driver is charged"><option value="all" ${o.loanDays !== 'trips' ? 'selected' : ''}>deduct every day (within From–To)</option><option value="trips" ${o.loanDays === 'trips' ? 'selected' : ''}>deduct only days with trips</option></select>` : ''}</h4>`
       + (L.type === 'list' ? list(c, L) : L.type === 'inst' ? inst(c, L) : `<div class="grid2"><div>${list(c, L)}</div><div>${inst(c, L)}</div></div>`); }).join('')}</section>`;
 }
 function kSettings() {
@@ -9286,7 +9295,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.41';
+const SE_VER = 'v1.42';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
