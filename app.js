@@ -930,7 +930,8 @@ async function genSettlement(term) {
 }
 
 /* ====================== MODULE B — PROLINTAS (SILK / LKSA) ====================== */
-const PS_DETAIL_COLS = ['ID', 'Bank/PSP', 'Trxn Date', 'Settle Date', 'Outlet', 'MID', 'TID', 'Scheme', 'Card', 'Amount', 'MDR %', 'Payout', 'Commission'];
+// only the columns the settlement uses: the PSP's own Payout / Commission are never read (it renamed Commission to "Fee Charges" on 17/12/2026 and every file was refused)
+const PS_DETAIL_COLS = ['ID', 'Bank/PSP', 'Trxn Date', 'Settle Date', 'Outlet', 'MID', 'TID', 'Scheme', 'Card', 'Amount', 'MDR %'];
 const SCHEME_ORDER = s => ({ 'master': 0, 'visa': 1, 'mydebit': 2 }[String(s).toLowerCase()] ?? 9);
 
 async function ingestProlintas(file, wb, chip) {
@@ -943,7 +944,7 @@ async function ingestProlintas(file, wb, chip) {
   const ix = {}; PS_DETAIL_COLS.forEach(n => { ix[n] = hdr.indexOf(n); });
   const miss = PS_DETAIL_COLS.filter(n => ix[n] < 0);
   if (miss.length) { chip.kind = 'Prolintas'; chip.note = 'Missing columns: ' + miss.join(', '); chip.warn = true; return chip; }
-  if (hdr.filter(Boolean).join('|') !== PS_DETAIL_COLS.join('|')) warnings.push('Detail header order differs');
+  if (hdr.filter(h => PS_DETAIL_COLS.includes(h)).join('|') !== PS_DETAIL_COLS.join('|')) warnings.push('Detail header order differs');
   const txt = v => v == null ? '' : (typeof v === 'string' ? v : String(v));
   const rows = [];
   for (let r = hr + 1; r < det.g.length; r++) {
@@ -952,7 +953,7 @@ async function ingestProlintas(file, wb, chip) {
     rows.push({
       id: txt(row[ix.ID]), psp: txt(row[ix['Bank/PSP']]), trx: txt(row[ix['Trxn Date']]), settle: txt(row[ix['Settle Date']]), outlet: clean(row[ix.Outlet]),
       mid: txt(row[ix.MID]), tid: txt(row[ix.TID]), scheme: txt(row[ix.Scheme]), card: txt(row[ix.Card]),
-      amtC: cents(row[ix.Amount]), rawMdr: num(row[ix['MDR %']]) , rawPayout: num(row[ix.Payout]), rawComm: num(row[ix.Commission])
+      amtC: cents(row[ix.Amount]), rawMdr: num(row[ix['MDR %']])
     });
   }
   // Summary
@@ -3532,7 +3533,7 @@ function pvReadPs(wb, fileName) {
   if (/SETTLEMENT/i.test(pvTxt(wd.getCell('A2').value) + ' ' + pvTxt(wd.getCell('B2').value) + ' ' + fileName)) return null;   // our 0.9 % settlement file, not the bank's
   let hw = null; for (let r = 2; r <= 12 && !hw; r++) for (let c = 1; c <= 8 && !hw; c++) { const m = /\.(SILK|LKSA)_/i.exec(pvTxt(wd.getCell(r, c).value)); if (m) hw = m[1].toUpperCase(); }
   if (!hw) return null;
-  const g = sheetGrid(ws).g, H = (g[0] || []).map(pvTxt), iD = H.indexOf('Settle Date'), iA = H.indexOf('Amount'), iC = H.indexOf('Commission');
+  const g = sheetGrid(ws).g, H = (g[0] || []).map(pvTxt), iD = H.indexOf('Settle Date'), iA = H.indexOf('Amount'), iC = H.findIndex(h => h === 'Commission' || h === 'Fee Charges');   // renamed by the PSP on 17/12/2026
   if ([iD, iA, iC].some(i => i < 0)) return null;
   let date = null, amtC = 0, commC = 0;
   g.slice(1).forEach(r => { if (r[iA] == null || r[iA] === '') return; date = date || anyDate(r[iD] instanceof Date ? r[iD] : String(r[iD])); amtC += cents(r[iA]); commC += cents(r[iC]); });
@@ -7304,16 +7305,96 @@ function rcTables(g, file) {
   }
   return out;
 }
+/* ---------- PDF → tables (PDFs a system printed: the text is taken as it is, nothing is guessed from a picture) ---------- */
+// shortcut: fonts stored as glyph numbers (Microsoft Print to PDF) are not decoded, add pdf.js when such files matter
+const rcPdfW = (t, z) => { let w = 0; for (const c of t) w += /[ .,:;'|!()\-\/iljtfI]/.test(c) ? 0.3 : /[A-Z%&]/.test(c) ? 0.69 : /[mw@]/.test(c) ? 0.8 : 0.54; return w * z; };
+// the whole stream or an error: a page cut short must never pass as a complete one. Raw deflate (header skipped): Reporting Services
+// declares an 8 KB window but uses 32 KB, so a reader that believes the header stops after the first 16 KB
+async function rcInflate(u8) {
+  const ds = new DecompressionStream('deflate-raw'), w = ds.writable.getWriter(), q = ds.readable.getReader(), out = []; w.write(u8.subarray(2, u8.length - 4)).catch(() => { }); w.close().catch(() => { });
+  for (; ;) { const x = await q.read(); if (x.done) break; out.push(ktmLatin(x.value)); } return out.join('');
+}
+async function rcPdfPages(buf) {
+  const u8 = new Uint8Array(buf), raw = ktmLatin(u8), pages = [], re = /(?:^|[^d])stream\r?\n/g; let m, lost = 0, cut = 0;
+  if (/\/Encrypt\s+\d+ \d+ R/.test(raw)) throw new Error('PDF is password protected');
+  while ((m = re.exec(raw))) {
+    const s = m.index + m[0].length, e = raw.indexOf('endstream', s); if (e < 0) break; re.lastIndex = e;
+    const dict = raw.slice(Math.max(0, raw.lastIndexOf(' obj', m.index)), m.index); if (/\/Subtype\s*\/Image|DCTDecode|\/FontFile|\/Length1/.test(dict)) continue;
+    const lr = /\/Length\s+(\d+)(\s+\d+\s+R)?/.exec(dict), lo = lr && lr[2] ? new RegExp(`(?:^|[^\\d])${lr[1]}\\s+0\\s+obj\\s*(\\d+)`).exec(raw) : lr; let len = lo ? +lo[1] : 0; if (!len || s + len > e) { len = e - s; while (len && /[\r\n]/.test(raw[s + len - 1])) len--; }
+    let txt; if (!/FlateDecode/.test(dict)) txt = raw.slice(s, s + len); else try { txt = await rcInflate(u8.subarray(s, s + len)); } catch (er) { txt = ktmLatin(await ktmInflate(u8.subarray(s, s + len))); if (/\bT[jJ]\b/.test(txt)) cut++; }
+    if (!/\bT[jJ]\b/.test(txt)) continue;
+    // strings are whole tokens, so text such as (NET AMT) is never taken for the ET operator
+    const tok = /\((?:\\[\s\S]|[^\\()]|\((?:\\[\s\S]|[^\\()])*\))*\)|<[0-9A-Fa-f\s]*>|\[|\]|\/[^\s\/\[\]()<>]+|-?\d*\.?\d+|[A-Za-z'"*]+/g, L = [];
+    let st = [], k, z = 1, lead = 0, T = [1, 0, 0, 1, 0, 0], C = [1, 0, 0, 1, 0, 0], Q = []; const mul = (p, q) => [p[0] * q[0] + p[1] * q[2], p[0] * q[1] + p[1] * q[3], p[2] * q[0] + p[3] * q[2], p[2] * q[1] + p[3] * q[3], p[4] * q[0] + p[5] * q[2] + q[4], p[4] * q[1] + p[5] * q[3] + q[5]];
+    const put = t => { if (/[\x00-\x08\x0e-\x1f]/.test(t)) { lost++; return; } if (!t.trim()) return; const M = mul(T, C), u = Math.hypot(M[0], M[1]) || 1, cx = M[0] / u, sx = M[1] / u, h = Math.abs(z) * u || 8;
+      // position along and across the reading direction, so a page stored sideways reads like any other
+      const x = M[4] * cx + M[5] * sx + (t.length - t.trimStart().length) * 0.28 * h, y = M[5] * cx - M[4] * sx; t = t.trim(); L.push({ x, y, t, h, e: x + rcPdfW(t, h) }); };
+    const str = q => ktmPdfStr(q.slice(1, -1)), mv = (a, b) => { T = mul([1, 0, 0, 1, a, b], T); };
+    while ((k = tok.exec(txt))) { const o = k[0];
+      if (/^[(<\[\]\/]/.test(o) || /\d$/.test(o)) { st.push(o); continue; }
+      const n = st.map(Number), l = n.length;
+      if (o === 'q') Q.push([...C]); else if (o === 'Q') C = Q.pop() || C;
+      else if (o === 'cm' && l >= 6) C = mul(n.slice(l - 6), C);
+      else if (o === 'BT') T = [1, 0, 0, 1, 0, 0]; else if (o === 'Tf') z = n[l - 1] || z; else if (o === 'TL') lead = n[l - 1];
+      else if (o === 'Td') mv(n[l - 2], n[l - 1]); else if (o === 'TD') { lead = -n[l - 1]; mv(n[l - 2], n[l - 1]); } else if (o === 'T*') mv(0, -lead);
+      else if (o === 'Tm' && l >= 6) T = n.slice(l - 6);
+      else if (o === 'Tj' || o === "'") { if (o === "'") mv(0, -lead); const q = st[st.length - 1] || ''; if (q[0] === '(') put(str(q)); else lost++; }
+      else if (o === 'TJ') { if (st.some(q => q[0] === '<')) lost++; else put(st.map(q => q[0] === '(' ? str(q) : +q < -200 ? ' ' : '').join('')); }
+      st = []; }
+    if (L.length) pages.push(L);
+  }
+  if (pages.reduce((t, p) => t + p.length, 0) < 10) throw new Error(lost ? 'this PDF stores its text as pictures of letters — use the Excel / CSV export' : 'scanned picture, no text inside — use the Excel / CSV export');
+  pages.cut = cut; return pages;
+}
+// lines → header + rows by position; every "Total" line printed in the PDF is checked against the rows read
+async function rcPdf(buf, name) {
+  const money = t => /^\(?-?(RM ?)?[\d,]+\.\d\d\)?$/.test(t), cents = t => (/^[(-]/.test(t) ? -1 : 1) * Math.round(parseFloat(t.replace(/[^\d.]/g, '')) * 100), tabs = new Map(); let cur = null, chk = 0; const bad = [];
+  const pages = await rcPdfPages(buf); if (pages.cut) throw new Error('PDF damaged, part of a page could not be read — use the Excel / CSV export');
+  pages.forEach((P, pi) => {
+    const lines = []; [...P].sort((a, b) => b.y - a.y).forEach(i => { const l = lines[lines.length - 1]; if (l && Math.abs(l.y - i.y) <= i.h * 0.3) l.L.push(i); else lines.push({ y: i.y, L: [i] }); });
+    lines.forEach(l => { const o = []; l.L.sort((a, b) => a.x - b.x).forEach(i => { const q = o[o.length - 1]; if (q && q.t === i.t && i.x - q.x < 1) return; /* printed twice for bold */ if (q && i.x - q.e < i.h * 0.45 && !(money(q.t) && money(i.t)) && !/^:/.test(i.t)) { q.t += (i.x - q.e > i.h * 0.12 || /^-$/.test(i.t) ? ' ' : '') + i.t; q.e = i.e; } else o.push({ ...i }); }); l.L = o;
+      l.tot = o.some(i => /^((sub|grand)\s*)?total\b|^jumlah\b/i.test(i.t)) && o.some(i => money(i.t)); l.data = o.length >= 3 && o.some(i => money(i.t) || rcDay(i.t)) && (o.some(i => money(i.t)) || !o.some(i => /^:|:$/.test(i.t))); l.lab = !l.data && !l.tot && !o.some(i => /^:|:$|: |\d{3}|\bprint(ed)?\b/i.test(i.t)); });
+    const info = {}; let last = null;
+    lines.forEach((l, n) => {
+      const c = l.L.findIndex(i => i.t === ':'); if (c > 0) l.L.forEach((i, q) => { if (i.t === ':' && q && l.L[q + 1]) info[l.L[q - 1].t] = l.L[q + 1].t; });
+      if (l.tot) { if (cur) cur.rows.push({ tot: 1, L: l.L }); last = null; return; }
+      if (!l.data) { if (last && l.L.length < 3 && last.y - l.y < l.L[0].h * 1.5 && !l.L.some(i => money(i.t) || /:/.test(i.t))) { last.more.push(...l.L); last.y = l.y; } else if (!l.lab) last = null; return; }
+      const hd = []; for (let j = n - 1, y = l.y, g = 4.5; j >= 0 && lines[j].lab && lines[j].y - y < lines[j].L[0].h * g; j--) { hd.push(...lines[j].L); y = lines[j].y; g = 1.6; }
+      if (hd.length >= 3 && !(last && hd.every(i => last.more.includes(i)))) { const sig = hd.map(i => i.t + Math.round(i.x / 4)).join('|'); if (!tabs.has(sig)) tabs.set(sig, { hd, rows: [] }); cur = tabs.get(sig); }
+      if (cur) cur.rows.push(last = { L: l.L, more: [], y: l.y, pg: pi + 1, info: { ...info } }); });
+  });
+  const out = [];
+  tabs.forEach(({ hd, rows }) => {
+    const D = rows.filter(r => !r.tot), col = []; if (!D.length) return;
+    D.flatMap(r => r.L).sort((a, b) => a.x - b.x).forEach(i => { const c = col[col.length - 1]; if (c && i.x < c.e - 1) c.e = Math.max(c.e, i.e); else col.push({ x: i.x, e: i.e, h: [] }); });
+    const at = i => { let b = 0, v = -1e9; col.forEach((c, k) => { const o = Math.min(c.e, i.e) - Math.max(c.x, i.x); if (o > v) { v = o; b = k; } }); return b; };
+    [...hd].sort((a, b) => b.y - a.y || a.x - b.x).forEach(i => col[at(i)].h.push(i.t));
+    const seen = {}, head = col.map((c, k) => { const t = c.h.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')').replace(/\s+/g, ' ').trim() || `Col ${k + 1}`; seen[t] = (seen[t] || 0) + 1; return seen[t] > 1 ? `${t} ${seen[t]}` : t; });
+    const cells = L => { const v = col.map(() => ''); L.forEach(i => { const k = at(i); v[k] = v[k] ? v[k] + ' ' + i.t : i.t; }); return v; };
+    const keys = [...new Set(D.flatMap(r => Object.keys(r.info)))].filter(k => new Set(D.map(r => r.info[k]).filter(Boolean)).size > 1 && !head.includes(k)), sum = L => col.map((_, k) => L.reduce((t, v) => t + (money(v[k]) ? cents(v[k]) : 0), 0));
+    let seg = [], all = [];
+    const g = [[...head, ...keys, 'PDF page']];
+    rows.forEach(r => { const v = cells([...r.L, ...(r.more || [])]);
+      const M = v.map((t, k) => [t, k]).filter(([t]) => money(t)), ok = S => M.length && M.every(([t, k]) => cents(t) === S[k]), agree = seg.length && ok(sum(seg)) || all.length && ok(sum(all));
+      // "Total Collection By …" and the like are calculations, only a plain Total must be the sum; a totals line printed without the word is not a row
+      if (r.tot || agree && r.L.every(i => /^[\d,.()-]+$/.test(i.t))) { if (agree) chk++; else if (r.L.some(i => /^((sub|grand)\s*)?total\s*:?$/i.test(i.t))) bad.push(r.L.map(i => i.t).join(' ')); seg = []; return; }
+      seg.push(v); all.push(v); g.push([...v.map(t => money(t) ? cents(t) / 100 : t), ...keys.map(k => r.info[k] || ''), r.pg]); });
+    out.push(...rcTables(g, name).map(t => ({ ...t, sheet: `PDF table ${out.length + 1}` })));
+  });
+  if (out.length) Object.assign(out[0], { pdfOk: chk, pdfBad: bad });
+  return out;
+}
 async function rcRead(f) {
   const n = f.name, buf = await f.arrayBuffer();
-  if (/\.zip$/i.test(n)) { const z = await JSZip.loadAsync(buf), L = []; for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.|~\$)/.test(p) || !/\.(xlsx|xlsm|csv|txt)$/i.test(p)) continue; const b = await e.async('arraybuffer'); L.push(...await rcRead({ name: p.split('/').pop(), arrayBuffer: async () => b })); } return L; }
+  if (/\.zip$/i.test(n)) { const z = await JSZip.loadAsync(buf), L = []; for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.|~\$)/.test(p) || !/\.(xlsx|xlsm|csv|txt|pdf)$/i.test(p)) continue; const b = await e.async('arraybuffer'); L.push(...await rcRead({ name: p.split('/').pop(), arrayBuffer: async () => b })); } return L; }
   if (/\.(csv|txt|tsv)$/i.test(n)) return rcTables(parseCsv(new TextDecoder().decode(buf).replace(/^﻿/, '')).g, n).map((t, i) => ({ ...t, sheet: i + 1 }));
   if (/\.(xlsx|xlsm)$/i.test(n)) return (await cuXlsxFast(buf, null, true)).flatMap((t, i) => rcTables(t.g, n).map(x => ({ ...x, sheet: t.name || i + 1 })));
-  throw new Error(/\.pdf$/i.test(n) ? 'PDF cannot be matched row by row — use the Excel / CSV export' : 'Only xlsx, csv or zip');
+  if (/\.pdf$/i.test(n)) return rcPdf(buf, n);
+  throw new Error('Only xlsx, csv, pdf or zip');
 }
 async function rcAdd(side, files) {
   const S0 = RC[side], bad = [];
-  await busy('Reading files…', async () => { for (const f of files) { if (/^~\$|Thumbs\.db$/i.test(f.name)) continue; try { const T = await rcRead(f); if (!T.length) bad.push(f.name + ' (no table found)'); S0.files = S0.files.filter(x => x.name !== f.name); S0.files.push({ name: f.name, tables: T }); } catch (e) { bad.push(`${f.name} (${e.message})`); } await tick(); } });
+  await busy('Reading files…', async () => { for (const f of files) { if (/^~\$|Thumbs\.db$/i.test(f.name)) continue; try { const T = await rcRead(f); if (!T.length) bad.push(f.name + ' (no table found)'); T.forEach(t => { if (t.pdfBad && t.pdfBad.length) bad.push(`${f.name}: read, but ${t.pdfBad.length} total line(s) in the PDF do not agree with the rows — check before using (${t.pdfBad[0].slice(0, 80)})`); }); S0.files = S0.files.filter(x => x.name !== f.name); S0.files.push({ name: f.name, tables: T }); } catch (e) { bad.push(`${f.name} (${e.message})`); } await tick(); } });
   if (!S0.name && S0.files.length) S0.name = rcGuessName(S0.files[0].name);
   if (bad.length) toast('Not read: ' + bad.join(' · '), 'warn');
   RC.m = null; rcRun(); renderAll();
@@ -7398,9 +7479,10 @@ function rcUse(A, B, mode) {   // put the chosen sources on the two sides and ru
   const bankA = A.find(x => x.kind === 'bank'); if (bankA) RC.A.flt = rcBankWord(bankA, RC.q);
   RC.m = null; rcRun(); if (RC.m && mode === 'days') { RC.m.lump = true; rcRun(); } RC.view = ''; }
 async function rcPoolAdd(files) {
-  const bad = []; await busy('Reading files…', async () => { for (const f of files) { if (/^~\$|Thumbs\.db$/i.test(f.name)) continue; try { const T = await rcRead(f); if (!T.length) bad.push(f.name + ' (no table found)'); let hash = ''; try { hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join(''); } catch (e) { }
+  const bad = []; await busy('Reading files…', async () => { for (const f of files) { if (/^~\$|Thumbs\.db$/i.test(f.name)) continue; try { const T = await rcRead(f); if (!T.length) bad.push(f.name + ' (no table found)'); T.forEach(t => { if (t.pdfBad && t.pdfBad.length) bad.push(`${f.name}: read, but ${t.pdfBad.length} total line(s) in the PDF do not agree with the rows — check before using (${t.pdfBad[0].slice(0, 80)})`); }); let hash = ''; try { hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join(''); } catch (e) { }
           RC.pool = RC.pool.filter(x => x.name !== f.name); RC.pool.push({ name: f.name, tables: T, size: f.size || 0, hash, at: new Date().toISOString() }); } catch (e) { bad.push(`${f.name} (${e.message})`); } await tick(); } });
-  if (bad.length) toast('Not read: ' + bad.join(' · '), 'warn');
+  if (bad.length) toast('Check: ' + bad.join(' · '), 'warn');
+  else { const P = RC.pool.filter(f => /\.pdf$/i.test(f.name) && files.some(q => q.name === f.name)), n = P.reduce((t, f) => t + f.tables.reduce((x, y) => x + (y.pdfOk || 0), 0), 0), no = P.filter(f => !f.tables.some(t => t.pdfOk)).length; if (P.length) toast(`${P.length} PDF read · ${n.toLocaleString()} printed total(s) agree with the rows${no ? ` · ${no} PDF without a total to check against` : ''}`); }
   RC.pool.forEach(f => f.tables.forEach(t => { delete t.cat; })); RC.srcCache = null; renderAll();
 }
 const rcSrc = () => RC.srcCache || (RC.srcCache = rcSources());
@@ -7496,18 +7578,23 @@ const rcSig = (a, b) => a.cols.slice().sort().join('|') + '||' + b.cols.slice().
 //  1 REF    same reference (repeating reference: nearest time within the tolerance, else the same day)
 //  2 REF~   reference almost the same — one is the other plus/minus up to 3 characters at the start or end (check digit, prefix)
 //  3 GROUP  same reference, several rows on one or both sides whose amounts add up (split payment, sale + partial refund)
+//  1c CARD same masked card, same day, same total — for a listing without the reference (bank PDF statement: card and approval code only)
 //  4 NET 0  rows of one side with one reference that cancel out (sale + full refund / void) — nothing to find on the other side
 //  5 DATE+AMOUNT  no reference left: same amount within ± window days
 // An amount difference within the tolerance (RM or %) is a fee / rounding, not an exception.
 const RC_BF = { file: 'OPEN ITEMS b/f', sheet: 'saved', head: ['Reference', 'Date', 'RM', 'From file', 'Note'], rows: [] };
 const rcNoteKey = (side, x) => `${side}|${x.ref}|${x.d}|${x.c}`;
+const rcCard = v => { const s = String(v == null ? '' : v).replace(/\s/g, ''), q = /^(\d{6})[*_xX•#]{2,}(\d{4})$/.exec(s); return q ? [q[1], q[1] + '******' + q[2]] : ['', '']; };
+// the columns a table is read with, and whether it takes part: it needs the reference column, or a masked card column to pair by card + day (bank PDF statement)
+const rcLayOf = (t, side, m) => (m.lays || []).find(l => l.side === side && l.sig === rcLaySig(t)) || { key: m['key' + side], amt: m['amt' + side], date: m['date' + side] };
+const rcUses = (t, side, m) => { const L = rcLayOf(t, side, m); if (!m['key' + side] && !(m.lays || []).some(l => l.side === side && l.key)) return true; if (L.key) return t.head.includes(L.key);
+  const ic = t.head.findIndex(h => /card/i.test(h)); return !!(L.sig && L.amt && L.date && m.group !== false && ic >= 0 && t.rows.some(r => rcCard(r.v[ic])[1])); };
 function rcMatch(a, b, m) {
   // a table without the reference column (pivot / summary sheets) is left out when matching by reference
-  const lay = (t, side) => (m.lays || []).find(l => l.side === side && l.sig === rcLaySig(t)) || { key: m['key' + side], amt: m['amt' + side], date: m['date' + side] };
+  const lay = (t, side) => rcLayOf(t, side, m);
   const keyed = side => !!m['key' + side] || (m.lays || []).some(l => l.side === side && l.key);
-  const use = (t, side) => !keyed(side) || (lay(t, side).key && t.head.includes(lay(t, side).key));
+  const use = (t, side) => rcUses(t, side, m);
   const RF = /REFUND|VOID|REVERS|CHARGEBACK|CANCEL|BATAL/i, zero = { A: [0], B: [0] }, cat = { A: [0, 0], B: [0, 0] };
-  const binOf = v => { const s = String(v == null ? '' : v).replace(/\s/g, ''), q = /^(\d{6})[*_xX•#]{2,}\d{4}$/.exec(s); return q ? q[1] : ''; };
   const rowsOf = (s, side) => s.T.filter(t => use(t, side)).flatMap(t => { const L = lay(t, side), ik = t.head.indexOf(L.key), ia = t.head.indexOf(L.amt), id = t.head.indexOf(L.date);
     const f = (RC[side].flt || '').trim().toUpperCase(), ok = r => !f || r.v.some(x => x != null && String(x instanceof Date ? '' : x).toUpperCase().includes(f));
     const ic = t.head.findIndex(h => /card/i.test(h));
@@ -7515,15 +7602,15 @@ function rcMatch(a, b, m) {
     return t.rows.filter(ok).filter(r => { if (icat < 0 || !C.vals.includes(rcCatV(r.v[icat]))) return true; cat[side][0]++; cat[side][1] += Math.abs(rcCents(r.v[ia]) || 0); return false; })
       .filter(r => { if (m.zero === false || ia < 0 || rcCents(r.v[ia]) !== 0) return true; zero[side][0]++; return false; }).map(r => { const sc = ia >= 0 ? rcCents(r.v[ia]) : null; let c = sc; if (c != null && m.abs) c = Math.abs(c);
       const k = ik >= 0 ? rcKey(r.v[ik]) : '';
-      return { side, t, r, k: k && m.comp ? k + '#' + c : k, ref: k, c: c || 0, sc: sc || 0, d: id >= 0 ? rcDay(r.v[id]) : '', s: id >= 0 && m.tol ? rcTime(r.v[id]) : null,
-        rf: (sc || 0) < 0 || r.v.some(x => typeof x === 'string' && RF.test(x)), bin: ic >= 0 ? binOf(r.v[ic]) : '' }; }); });
+      const [bin, card] = ic >= 0 ? rcCard(r.v[ic]) : ['', '']; return { side, t, r, k: k && m.comp ? k + '#' + c : k, ref: k, c: c || 0, sc: sc || 0, d: id >= 0 ? rcDay(r.v[id]) : '', s: id >= 0 && m.tol ? rcTime(r.v[id]) : null,
+        rf: (sc || 0) < 0 || r.v.some(x => typeof x === 'string' && RF.test(x)), bin, card }; }); });
   // the same row in more than one file of one side (a 01/12 file + a 01-03/12 file + a 01-05/12 file) counts once
   const dupF = { A: [0, 0], B: [0, 0] };
   const once = (L, sd) => { const seen = new Map(); return L.filter(x => { const t = x.t, sig = t.head.map((h, i) => /^(no\.?|#|bil\.?|col \d+|)$/i.test(String(h).trim()) ? '' : (x.r.v[i] instanceof Date ? x.r.v[i].getTime() : x.r.v[i] ?? '')).join('\u0001');
     const f = seen.get(sig); if (f === undefined) { seen.set(sig, t.file); return true; } if (f === t.file) return true; dupF[sd][0]++; dupF[sd][1] += x.c; return false; }); };
   const A = once(rowsOf(a, 'A'), 'A'), B = once(rowsOf(b, 'B'), 'B');
   // one side is a daily lump (bank credit, payout) and there is no reference: compare day totals, B moved by its day offset
-  const lump = m.lump === true || (m.lump !== false && !keyed('A') && !keyed('B') && A.length && B.length && (A.length >= 5 * B.length || B.length >= 5 * A.length));
+  const lump = m.lump === true || (m.lump !== false && !keyed('A') && !keyed('B') && A.length && B.length && !(A.some(x => x.card) && B.some(x => x.card)) && (A.length >= 5 * B.length || B.length >= 5 * A.length));
   if (lump) return rcLump(a, b, A, B, m);
   // compare only the dates both sides cover (default). Rows just outside (1 day, or the date window) still help to pair
   // a sale of 23:59 with its next-day settlement; the rest is "not compared", reported in one line, never as KURANG / LEBIH.
@@ -7561,6 +7648,9 @@ function rcMatch(a, b, m) {
     RA.forEach((LA, ref) => { const LB = RB.get(ref); if (!LB) return;
       if (LA.length === 1 && LB.length === 1) { pairUp(LA[0], LB[0], 1); return; }
       LA.forEach(x => { const y = LB.find(z => !z.u && within(x, z)); if (y) pairUp(x, y, 1); }); }); }
+  // 1c CARD
+  if (m.group !== false) { const by = L => { const o = new Map(); L.forEach(x => { if (x.u || !x.card || !x.d || x.bf) return; const k = x.card + ' ' + rcDmy(x.d), g = o.get(k); g ? g.push(x) : o.set(k, [x]); }); return o; }, GB = by(B), s = L => L.reduce((t, x) => t + x.sc, 0);
+    by(A).forEach((LA, ref) => { const LB = GB.get(ref); if (LB && s(LA) && s(LA) === s(LB)) { [...LA, ...LB].forEach(x => { x.u = 4; x.cd = 1; }); grp.push({ ref, A: LA, B: LB, card: 1 }); } }); }
   // 2 REF~
   if (m.fuzzy !== false) {
     const ix = new Map(), put = (k, y) => { const L = ix.get(k); L ? L.push(y) : ix.set(k, [y]); };
@@ -7627,7 +7717,7 @@ const rcCatV = v => String(v == null ? '' : v instanceof Date ? v.toISOString().
 // (≥ 50 %) and the others almost never do (≤ 5 %: one OCBC settlement row of 48 meets a sale by chance) and cover the open rows: those values are left out, like the team's "TQMS EH" column
 function rcCatFind(R, side, m) { const L = R[side].filter(x => !x.bf && !/^Card type/.test(x.why || '')), open = L.filter(x => !x.u).length; if (open < 3) return null;
   const skip = new Set([m['key' + side], m['amt' + side], m['date' + side]]), cols = new Map();
-  L.forEach(x => x.t.head.forEach((h, i) => { if (skip.has(h) || /^col \d+$/i.test(h)) return; let M = cols.get(h); if (!M) cols.set(h, M = new Map()); if (M.size > 12) return; const v = rcCatV(x.r.v[i]), q = M.get(v) || [0, 0]; q[0]++; if (x.u) q[1]++; M.set(v, q); }));
+  L.forEach(x => x.t.head.forEach((h, i) => { if (skip.has(h) || /^(col \d+|no\.?|#|bil\.?|pdf page)$/i.test(String(h).trim())) return; let M = cols.get(h); if (!M) cols.set(h, M = new Map()); if (M.size > 12) return; const v = rcCatV(x.r.v[i]), q = M.get(v) || [0, 0]; q[0]++; if (x.u) q[1]++; M.set(v, q); }));
   // a named column with the fewest values wins a tie (Txn Desc, not Pos Entry Mode)
   let best = null; cols.forEach((M, h) => { if (M.size < 2 || M.size > 12) return; const V = [...M], good = V.filter(([, q]) => q[1] >= q[0] * 0.5), oth = V.filter(([, q]) => q[0] >= 3 && q[1] <= q[0] * 0.05);
     if (!good.length || !oth.length || good.length + oth.length < V.length) return; const cov = oth.reduce((t, [, q]) => t + q[0] - q[1], 0); if (cov < open * 0.3) return;
@@ -7653,9 +7743,9 @@ function rcRun() {
     ['A', 'B'].forEach(s => { const f = RC[s].force; if (!f || saved) return; RC.m['amt' + s] = f.amt; RC.m['date' + s] = f.date; RC.m['key' + s] = ''; (RC.m.lays || []).forEach(l => { if (l.side === s) { l.amt = f.amt; l.date = f.date; l.key = ''; } }); }); if (saved) { RC.A.name = RC.A.name || saved.nameA; RC.B.name = RC.B.name || saved.nameB; RC.A.flt = RC.A.flt || saved.fltA || ''; RC.B.flt = RC.B.flt || saved.fltB || ''; } }
   RC.res = rcMatch(a, b, RC.m);
   // a saved layout whose reference pairs far fewer rows than the engine's own choice (e.g. Booking No saved instead of Bank Reference) is dropped
-  if (auto && auto.keyA && (auto.keyA !== RC.m.keyA || auto.keyB !== RC.m.keyB)) { const hit = R => R.A.filter(x => x.u === 1 || x.u === 4).length, R2 = rcMatch(a, b, { ...RC.m, ...auto, sig }); if (hit(R2) > 2 * hit(RC.res) + 10) { delete RC.prof[sig]; rcSave(); RC.m = { ...auto, sig }; RC.res = R2; } }
+  if (auto && auto.keyA && (auto.keyA !== RC.m.keyA || auto.keyB !== RC.m.keyB)) { const hit = R => R.A.filter(x => x.u === 1 || x.u === 4 && !x.cd).length, R2 = rcMatch(a, b, { ...RC.m, ...auto, sig }); if (hit(R2) > 2 * hit(RC.res) + 10) { delete RC.prof[sig]; rcSave(); RC.m = { ...auto, sig }; RC.res = R2; } }
   if (RC.m.keyA && !RC.m.tblSet) {
-    RC.m.tblSet = 1; const rate = L => { const o = new Map(); L.forEach(x => { const q = o.get(x.t) || [0, 0]; q[0]++; if (x.u === 1) q[1]++; o.set(x.t, q); }); return o; };
+    RC.m.tblSet = 1; const rate = L => { const o = new Map(); L.forEach(x => { const q = o.get(x.t) || [0, 0]; q[0]++; if (x.u === 1 || x.u === 4) q[1]++; o.set(x.t, q); }); return o; };
     let off = 0; [[RC.res.A, 'A'], [RC.res.B, 'B']].forEach(([L, sd]) => { const R0 = rate(L), best = Math.max(0, ...[...R0.values()].map(q => q[1] / q[0]));
       // only a sheet with ANOTHER layout (columns) than the sheets that match well — daily files of the same report are never left out
       const good = new Set([...R0].filter(([t, q]) => q[1] / q[0] > 0.5).map(([t]) => t.head.join('|')));
@@ -7687,11 +7777,11 @@ function rcEvidence(R, m) {
     set(x, v); set(y, v); return { x, y, st: v, how: x.u === 1 ? (tol.has(x) ? 'reference · amount within tolerance' : cross.has(x) ? 'reference · another day' : 'reference') : x.u === 2 ? 'date + amount only — no reference, review' : 'reference almost the same — review' }; });
   R.grp.forEach(g => [...g.A, ...g.B].forEach(x => set(x, 'MATCHED_AGGREGATED'))); R.net0.forEach(g => g.L.forEach(x => set(x, 'REVERSAL_NET_ZERO')));
   R.kur.concat(R.leb).forEach(x => set(x, /^Duplicate/.test(x.why || '') ? 'DUPLICATE' : /^Not in /.test(x.why || '') ? 'MISSING_IN_SOURCE' : 'UNMATCHED'));
-  const conf = R.A.filter(x => x.u === 1 || x.u === 4).length, keyed = !R.lump && !!(m.keyA || m.keyB), small = Math.min(R.A.length, R.B.length);
+  const conf = R.A.filter(x => x.u === 1 || x.u === 4 && !x.cd).length, /* a card match says nothing about the reference columns chosen */ keyed = !R.lump && !!(m.keyA || m.keyB), small = Math.min(R.A.length, R.B.length);
   const insuff = keyed && small > 0 && conf < small * 0.5;
   const ctl = {}; ['A', 'B'].forEach(sd => { const L = R[sd], P = R.per || {}, q = {}; L.forEach(x => { const v = st.get(x) || 'UNMATCHED', o = q[v] = q[v] || [0, 0]; o[0]++; o[1] += x.c; });
-    const side = rcSide(sd), key = m['key' + sd], amtc = m['amt' + sd]; let n = 0, c = 0, tn = 0, tc = 0;
-    side.T.forEach(t => { const ia = t.head.indexOf(amtc), useT = !key || t.head.includes(key) || (m.lays || []).some(l => l.side === sd && l.key && t.head.includes(l.key));
+    const side = rcSide(sd), amtc = m['amt' + sd]; let n = 0, c = 0, tn = 0, tc = 0;
+    side.T.forEach(t => { const ia = t.head.indexOf(rcLayOf(t, sd, m).amt || amtc), useT = rcUses(t, sd, m);
       t.rows.forEach(r => { const v = ia >= 0 ? rcCents(r.v[ia]) || 0 : 0, a = m.abs ? Math.abs(v) : v; if (useT) { n++; c += a; } else { tn++; tc += a; } }); });
     const out = P.out ? P.out[sd] : { pre: [0, 0], post: [0, 0] }, zero = P.zero ? P.zero[sd] : 0, cat = P.cat && P.cat[sd] ? P.cat[sd] : [0, 0], dupF = P.dupF ? P.dupF[sd] : [0, 0];
     const left = [['RM 0.00 rows (card check / tap)', zero, 0], [`Other ${(m.cat && m.cat[sd] && m.cat[sd].col) || 'type'} (${((m.cat && m.cat[sd] && m.cat[sd].vals) || []).join(', ')}) — never in the other side`, cat[0], cat[1]],
@@ -7810,7 +7900,7 @@ async function rcExcel() {
     ws.addRow([]);
     // notes
     sec('4 · NOTES');
-    const how = `Matched on ${m.keyA || '—'} = ${m.keyB || '—'} · amount ${m.amtA || '—'} / ${m.amtB || '—'} · date ${m.dateA || '—'} / ${m.dateB || '—'}${R.grp.length ? ` · ${R.grp.length.toLocaleString()} references paid as one (several ${nA} rows = one ${nB} row)` : ''}.`;
+    const how = `Matched on ${m.keyA || '—'} = ${m.keyB || '—'} · amount ${m.amtA || '—'} / ${m.amtB || '—'} · date ${m.dateA || '—'} / ${m.dateB || '—'}${R.grp.some(g => !g.card) ? ` · ${R.grp.filter(g => !g.card).length.toLocaleString()} references paid as one (several ${nA} rows = one ${nB} row)` : ''}${R.grp.some(g => g.card) ? ` · ${R.grp.filter(g => g.card).length.toLocaleString()} matched on the same card, day and total (no shared reference)` : ''}.`;
     line(how, { font: { size: 10 } }, 30); if (rcOutText(R)) line(`Not compared: ${rcOutText(R)}`, { font: { size: 10, color: { argb: 'FF64748B' } } }, 44);
     ws.addRow([]);
     { const r = ws.addRow([]), q = Math.floor(N / 3); [['Prepared by', 1], ['Checked by', 1 + q], ['Approved by', 1 + 2 * q]].forEach(([l, c]) => { r.getCell(c).value = `${l}: ____________________`; }); const d = ws.addRow([]); [1, 1 + q, 1 + 2 * q].forEach(c => d.getCell(c).value = 'Date: ____________'); }
@@ -7844,7 +7934,7 @@ async function rcExcel() {
   const erow = p => [p.st, p.how, p.x.ref, rcDmy(p.x.d), p.x.c / 100, p.y.ref, rcDmy(p.y.d), p.y.c / 100, (p.y.c - p.x.c) / 100, rowOf([p.x]), rowOf([p.y])];
   sh('POTENTIAL MATCH (REVIEW)', eh, E.pairs.filter(p => p.st === 'POTENTIAL_MATCH').map(erow), ew);
   sh('PAID AS ONE (GROUPS)', ['REFERENCE', `${nA} TXN`, `${nA} RM`, `${nB} TXN`, `${nB} RM`, 'DIFFERENCE RM'], R.grp.map(g => { const p = g.A.reduce((t, x) => t + x.c, 0), q = g.B.reduce((t, y) => t + y.c, 0); return [g.ref, g.A.length, p / 100, g.B.length, q / 100, (q - p) / 100]; }).filter(r => r[5]), [20, 10, 14, 10, 14, 14]); // groups that agree are only counted in the notes
-  sh('MATCHED', eh, [...E.pairs.filter(p => p.st !== 'POTENTIAL_MATCH').map(erow), ...R.grp.map(g => { const p = g.A.reduce((t, x) => t + x.c, 0), q = g.B.reduce((t, y) => t + y.c, 0); return ['MATCHED_AGGREGATED', `one payment = ${g.A.length} : ${g.B.length} rows`, g.ref, rcDmy(g.A[0].d), p / 100, g.ref, rcDmy(g.B[0].d), q / 100, (q - p) / 100, rowOf(g.A), rowOf(g.B)]; })], ew);
+  sh('MATCHED', eh, [...E.pairs.filter(p => p.st !== 'POTENTIAL_MATCH').map(erow), ...R.grp.map(g => { const p = g.A.reduce((t, x) => t + x.c, 0), q = g.B.reduce((t, y) => t + y.c, 0); return ['MATCHED_AGGREGATED', g.card ? `same card, day and total (no shared reference) · ${g.A.length} : ${g.B.length} rows` : `one payment = ${g.A.length} : ${g.B.length} rows`, g.ref, rcDmy(g.A[0].d), p / 100, g.ref, rcDmy(g.B[0].d), q / 100, (q - p) / 100, rowOf(g.A), rowOf(g.B)]; })], ew);
   sh('CANCELLED (NET 0)', ['SIDE', 'REFERENCE', 'TXN', 'AMOUNT (+/-)'], R.net0.map(g => [g.side === 'A' ? nA : nB, g.ref, g.L.length, g.L.map(x => (x.sc / 100).toFixed(2)).join(' / ')]));
   sh('BROUGHT FORWARD CLEARED', ['SIDE', 'REFERENCE', 'DATE', 'AMOUNT RM', 'FROM FILE'], R.cleared.map(x => [x.side === 'A' ? nA : nB, x.ref, rcDmy(x.d), x.c / 100, x.bf.file]));
   sh('DUPLICATE REFERENCES', ['SIDE', 'REFERENCE', 'DATE', 'AMOUNT RM', 'FILE', 'ROW'], R.dup.map(([s, x]) => [s === 'A' ? nA : nB, x.ref, rcDmy(x.d), x.c / 100, x.t.file, x.r.r]), [20, 20, 12, 14, 40, 7]);
@@ -7883,8 +7973,8 @@ EXT.render.R = function renderR() {
   const topics = Object.keys(RC_SYN).filter(k => k !== 'BANK' && S.some(x => RC_SYN[k].some(y => x.text.includes(y))));
   const srow = x => `<tr><td style="white-space:nowrap"><label class="chk" title="what should be there"><input type="checkbox" data-act="rcpick" data-s="A" data-v="${x.i}" ${RC.pickA.includes(x.i) ? 'checked' : ''}> A</label> <label class="chk" title="what arrived"><input type="checkbox" data-act="rcpick" data-s="B" data-v="${x.i}" ${RC.pickB.includes(x.i) ? 'checked' : ''}> B</label></td><td><b>${esc(x.name)}</b>${x.files.length > 1 ? `<br><small class="muted">${esc(x.files.slice(0, 3).join(', '))}${x.files.length > 3 ? '…' : ''}</small>` : ''}</td><td>${RC_KIND[x.kind]}</td><td>${x.from ? `${rcDmy(x.from)} – ${rcDmy(x.to)}` : '—'}</td><td class="r">${x.nrow.toLocaleString()}</td><td class="r">${x.amtC ? rcRM(x.total) : '—'}</td><td class="muted">${esc(x.refs.slice(0, 4).join(', '))}</td></tr>`;
   let h = `<details class="card rcguide"${!RC.pool.length && !RC.guideShut ? ' open' : ''}><summary><b>How to reconcile</b> <small class="muted">5 steps</small> <button class="btn sm" data-act="rcguideprint" style="float:right">🖨 Print</button></summary>${RC_GUIDE}</details>
-  <section class="card rcz" data-rcside="P"><h3>1 · Drop every file <small class="muted">listings, settlements, master summaries, bank statements — xlsx · csv · zip</small></h3>
-    <div class="row"><label class="btn pri">Choose files<input type="file" multiple hidden data-act="rcpool" accept=".xlsx,.xlsm,.csv,.txt,.zip"></label><span class="muted">or drop them anywhere on this page</span>${RC.pool.length ? `<button class="btn sm" data-act="rcpoolclr">Clear all</button>` : ''}</div>
+  <section class="card rcz" data-rcside="P"><h3>1 · Drop every file <small class="muted">listings, settlements, master summaries, bank statements — xlsx · csv · pdf · zip</small></h3>
+    <div class="row"><label class="btn pri">Choose files<input type="file" multiple hidden data-act="rcpool" accept=".xlsx,.xlsm,.csv,.txt,.zip,.pdf"></label><span class="muted">or drop them anywhere on this page</span>${RC.pool.length ? `<button class="btn sm" data-act="rcpoolclr">Clear all</button>` : ''}</div>
     ${RC.pool.length ? `<p class="muted" style="white-space:normal">${RC.pool.map((f, i) => `<span class="mlc">${esc(f.name)}<button class="mlx" data-act="rcpooldel" data-v="${i}" title="Remove">×</button></span>`).join(' ')}</p>` : ''}</section>`;
   if (S.length) {
     h += `<section class="card"><h3>2 · What do you want to reconcile?</h3>
@@ -9387,7 +9477,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.50';
+const SE_VER = 'v1.51';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
