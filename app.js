@@ -7815,18 +7815,25 @@ async function rcExcel() {
   }
   /* ---- 2 · detail sheets, only the ones with rows ---- */
   // detail sheet: header, bordered rows with soft bands, TOTAL row under the count and RM columns, fit to one page wide
-  const sh = (name, hd, rows, w, noTot) => { if (!rows.length) return; const ws = wb.addWorksheet(name.slice(0, 31), { views: [{ state: 'frozen', ySplit: 1, showGridLines: false }], pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' } });
-    head(ws.addRow(hd)); ws.getRow(1).height = 32; const isM = i => /RM|AMOUNT|DIFFERENCE/.test(hd[i]), isN = i => /TXN|ITEMS/.test(hd[i]);
-    rows.forEach((v, k) => { const r = ws.addRow(v); r.eachCell({ includeEmpty: true }, (c, i) => { c.border = box; if (k % 2) c.fill = fill(SOFT); if (isM(i - 1)) c.numFmt = money; else if (isN(i - 1)) { c.numFmt = int; c.alignment = { horizontal: 'center' }; } else if (/DATE|STATUS|ROW$/.test(hd[i - 1]) && !/FILE ROW/.test(hd[i - 1])) c.alignment = { horizontal: 'center' }; else c.alignment = { vertical: 'top', wrapText: /REASON|NOTE/.test(hd[i - 1]) }; }); });
+  const sh = (name, hd, rows, w, noTot, nf = hd.length) => { if (!rows.length) return; const ws = wb.addWorksheet(name.slice(0, 31), { views: [{ state: 'frozen', ySplit: 1, showGridLines: false }], pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' } });
+    head(ws.addRow(hd)); ws.getRow(1).height = 32; const isM = i => i < nf && /RM|AMOUNT|DIFFERENCE/.test(hd[i]), isN = i => i < nf && /TXN|ITEMS/.test(hd[i]);   // source columns after nf keep their own values
+    rows.forEach((v, k) => { const r = ws.addRow(v); r.eachCell({ includeEmpty: true }, (c, i) => { c.border = box; if (k % 2) c.fill = fill(SOFT); if (isM(i - 1)) c.numFmt = money; else if (isN(i - 1)) { c.numFmt = int; c.alignment = { horizontal: 'center' }; } else if (i <= nf && /DATE|STATUS|ROW$/.test(hd[i - 1]) && !/FILE ROW/.test(hd[i - 1])) c.alignment = { horizontal: 'center' }; else c.alignment = { vertical: 'top', wrapText: /REASON|NOTE/.test(hd[i - 1]) }; }); });
     if (!noTot && hd.some((h, i) => isM(i))) { const t = ws.addRow(hd.map((h, i) => i === 0 ? `TOTAL (${rows.length.toLocaleString()})` : isM(i) || isN(i) ? Math.round(rows.reduce((x, v) => x + (typeof v[i] === 'number' ? v[i] : 0), 0) * 100) / 100 : null));
       t.eachCell({ includeEmpty: true }, (c, i) => { c.font = { bold: true }; c.fill = fill(SOFT); c.border = { ...box, top: { style: 'double', color: { argb: 'FF334155' } } }; if (isM(i - 1)) c.numFmt = money; if (isN(i - 1)) { c.numFmt = int; c.alignment = { horizontal: 'center' }; } }); }
     ws.columns.forEach((c, i) => { c.width = (w && w[i]) || 16; }); ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1 + rows.length, column: hd.length } }; };
   // one line per reference (several rows of one reference = one payment), short columns; the file rows say where to look
   const byRef = L => { const o = new Map(); L.forEach((x, i) => { const k = x.ref || '\u0000' + i, g = o.get(k); g ? g.push(x) : o.set(k, [x]); }); return [...o.values()]; };
-  const info = x => x.t.head.map((h, i) => { const v = x.r.v[i]; if (v == null || v === '' || /^(col \d+|)$/i.test(String(h).trim())) return ''; return `${h}: ${v instanceof Date ? v.toISOString().slice(0, 19).replace('T', ' ') : v}`; }).filter(Boolean).join(' · ');
-  const oh = ['DATE', 'REFERENCE', 'TXN', 'AMOUNT RM', 'STATUS', 'REASON', 'FOLLOW-UP', 'NOTE', 'FILE ROW', 'DETAILS'], ow = [12, 20, 7, 13, 20, 50, 13, 24, 18, 90];
-  const orow = sd => { const nf = new Set(R[sd].map(x => x.t.file)).size; return g => { const x = g[0], s = rcSt(sd, x); return [rcDmy(x.d), x.ref, g.length, g.reduce((t, y) => t + y.c, 0) / 100, E.st.get(x) || 'UNMATCHED', x.why.replace(/ — follow up$/, ''), s.st || 'Open', s.note || '', g.map(y => (nf > 1 ? y.t.file + ' ' : '') + y.r.r).join(', '), g.map(info).join('  ||  ')]; }; };
-  sh(`SHORT (${nA} only)`, oh, byRef(R.kur).map(orow('A')), ow); sh(`EXTRA (${nB} only)`, oh, byRef(R.leb).map(orow('B')), ow);
+  // the source file's own columns, one Excel column each (no long DETAILS text); reference and amount columns are already shown
+  const fmtV = v => v instanceof Date ? v.toISOString().slice(0, 19).replace('T', ' ') : v;
+  const srcCols = sd => { const skip = new Set([sd === 'A' ? m.keyA : m.keyB, sd === 'A' ? m.amtA : m.amtB]), o = [];
+    R[sd === 'A' ? 'kur' : 'leb'].forEach(x => x.t.head.forEach((h, i) => { const k = String(h == null ? '' : h).trim(); if (k && !/^col \d+$/i.test(k) && !skip.has(h) && !o.includes(k) && x.r.v[i] != null && x.r.v[i] !== '') o.push(k); })); return o; };
+  const oh = ['DATE', 'REFERENCE', 'TXN', 'AMOUNT RM', 'STATUS', 'REASON', 'FOLLOW-UP', 'NOTE', 'FILE ROW'], ow = [12, 20, 7, 13, 20, 42, 13, 24, 14];
+  const orow = (sd, C) => { const nf = new Set(R[sd].map(x => x.t.file)).size; return g => { const x = g[0], s = rcSt(sd, x);
+    // several rows of one reference: a value they share is shown once, values that differ are joined with ' / '
+    const src = C.map(k => { const vs = g.map(y => { const i = y.t.head.findIndex(h => String(h == null ? '' : h).trim() === k); return i < 0 ? '' : fmtV(y.r.v[i]); }).filter(v => v != null && v !== ''), u = [...new Set(vs.map(String))]; return !u.length ? null : u.length === 1 ? vs[0] : u.join(' / '); });
+    return [rcDmy(x.d), x.ref, g.length, g.reduce((t, y) => t + y.c, 0) / 100, E.st.get(x) || 'UNMATCHED', x.why.replace(/ — follow up$/, ''), s.st || 'Open', s.note || '', g.map(y => (nf > 1 ? y.t.file + ' ' : '') + y.r.r).join(', '), ...src]; }; };
+  [['A', R.kur, `SHORT (${nA} only)`], ['B', R.leb, `EXTRA (${nB} only)`]].forEach(([sd, L, nm]) => { const C = srcCols(sd), rows = byRef(L).map(orow(sd, C));
+    sh(nm, [...oh, ...C.map(k => k.toUpperCase())], rows, [...ow, ...C.map((k, j) => Math.min(40, Math.max(10, k.length + 2, ...rows.slice(0, 500).map(r => String(r[oh.length + j] == null ? '' : r[oh.length + j]).length + 2))))], false, oh.length); });
   const ph = ['REFERENCE', `DATE ${nA}`, `AMOUNT ${nA} RM`, `DATE ${nB}`, `AMOUNT ${nB} RM`, 'DIFFERENCE RM', `FILE ${nA}`, 'ROW', `FILE ${nB}`, 'ROW'], pw = [20, 12, 14, 12, 14, 14, 34, 7, 34, 7];
   const pair = L => L.map(([x, y]) => [x.ref, rcDmy(x.d), x.c / 100, rcDmy(y.d), y.c / 100, (y.c - x.c) / 100, x.t.file, x.r.r, y.t.file, y.r.r]);
   sh('AMOUNT DIFFERS', ph, pair(R.amt), pw); sh('FEE - ROUNDING', ph, pair(R.tolL), pw); sh('REFERENCE ALMOST SAME', ph, pair(R.fz), pw); sh('DATE + AMOUNT', ph, pair(R.fall), pw); sh('CROSS-DATE', ph, pair(R.cross), pw);
@@ -9378,7 +9385,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.48';
+const SE_VER = 'v1.49';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
