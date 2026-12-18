@@ -6347,7 +6347,7 @@ const MS_SEED = [
 const msSaveProj = () => DB.set('msProjects', MS.projects);
 const MS_SIMPLE = ['TBS', 'MS', 'KT'];
 const msSimple = () => { const P = MS.projects.find(p => p.id === MS.sel); return !!P && (P.simple != null ? P.simple : MS_SIMPLE.includes(P.id) || /^M\d/.test(P.id)); };
-const msByMer = mer => MS.projects.find(p => p.mers.includes(mer));
+const msByMer = mer => MS.projects.find(p => p.mers.some(m => msNorm(m) === msNorm(mer)));   // the MTH report drops the leading 0
 const msByFile = name => { const t = name.toUpperCase().split(/[^A-Z0-9]+/); return MS.projects.find(p => p.kw.some(k => t.includes(k.toUpperCase()))); };
 const MS_PAL = ['FFB9E3DD', 'FFC9DDF0', 'FFCDE5BE', 'FFF9DDB5', 'FFE4DFEC', 'FFFCE4D6', 'FFBDD7EE', 'FFC6E0B4', 'FFFFF2CC', 'FFD9D2E9', 'FFFDE2C4', 'FFD0E8F2', 'FFE2EFDA', 'FFF2DCDB', 'FFDDEBF7', 'FFEDE7F6'];
 const MS_LATE = 'FFF9DCE0', MS_OLD = 'FFFFF4C7', MS_N = 23, MS_SHEETS = ['credit', 'debit', 'MIX', 'AMEX'];
@@ -6368,6 +6368,9 @@ const msDate = s => { const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(String(
 const msC = v => Math.round(parseFloat(String(v).replace(/[+,]/g, '')) * 100) || 0;
 const msNorm = v => v == null ? '' : String(v).trim().replace(/^0+(?=.)/, '').toUpperCase();
 const msKey = (card, amtC, t, auth, term) => [String(card).trim(), amtC, t, msNorm(auth), msSimple() ? '' : msNorm(term)].join('|');
+// the same card, amount, date and approval code twice inside ONE report are two sales (bank total counts both, only the ref no differs): the 2nd gets its own key.
+// The same report dropped twice still gives the same keys, so it is still skipped
+const msNth = () => { const n = new Map(); return k => { const i = (n.get(k) || 0) + 1; n.set(k, i); return i > 1 ? k + '#' + i : k; }; };
 const msTxt = v => v == null ? '' : typeof v === 'object' ? (v.richText ? v.richText.map(x => x.text).join('') : v.text != null ? String(v.text) : v.result != null ? String(v.result) : '') : String(v);
 const msArgb = c => { const f = c.fill; return f && f.type === 'pattern' && f.fgColor && f.fgColor.argb ? f.fgColor.argb.toUpperCase() : null; };
 const msTint = a => 'FF' + [2, 4, 6].map(i => Math.round((parseInt(a.slice(i, i + 2), 16) + 255) / 2).toString(16).padStart(2, '0')).join('').toUpperCase();
@@ -6407,13 +6410,13 @@ function msInspect(wb, name) {
   if (ct) ct.eachRow((r, i) => { if (i > 1 && r.getCell(1).value != null) I.types.add(clean(msTxt(r.getCell(1).value)).toUpperCase()); });
   I.comp = [...comp].sort();
   for (const sn of MS_SHEETS) {
-    const ws = wb.getWorksheet(sn), K = I.keys[sn] = new Set(), B = I.banners[sn] = []; if (!ws) continue;
+    const ws = wb.getWorksheet(sn), K = I.keys[sn] = new Set(), nth = msNth(), B = I.banners[sn] = []; if (!ws) continue;
     let lastB = null;
     for (let r = 2, L = msLast(ws); r <= L; r++) {
       const row = ws.getRow(r), a = msTxt(row.getCell(1).value).trim(); if (!a) continue;
       if (MS_BRE.test(a)) { lastB = { r, text: a, mon: msBanMon(a), argb: msArgb(row.getCell(1)) }; B.push(lastB); if (!/^WEEK/i.test(a)) I.monthly = true; continue; }
       const t = msTs(row.getCell(5).value), fill = msArgb(row.getCell(1));
-      K.add(msKey(a, Math.round((+row.getCell(3).value || 0) * 100), t, msTxt(row.getCell(7).value), msTxt(row.getCell(13).value)));
+      K.add(nth(msKey(a, Math.round((+row.getCell(3).value || 0) * 100), t, msTxt(row.getCell(7).value), msTxt(row.getCell(13).value))));
       if (sn !== 'credit') { if (sn === 'debit' && I.debit == null) { const i9 = row.getCell(9).value, k = msTxt(row.getCell(11).value); I.debit = typeof i9 === 'number' || k === '-' ? 'pos' : /^\d{9,}$/.test(k) ? 'name' : null; } continue; }
       I.data++; if (t) I.months[msYM(t)] = (I.months[msYM(t)] || 0) + 1;
       const g = row.getCell(7).value; if (I.text == null) { if (typeof g === 'string' && /^\d+$/.test(g)) I.text = true; else if (typeof g === 'number') I.text = false; }
@@ -6439,8 +6442,9 @@ function msPlan() {
     if (!W.has(mon)) W.set(mon, { mon, C: [], D: [], X: [], dup: 0, reps: { C: new Set(), D: new Set(), X: new Set() }, last: 0 });
     const w = W.get(mon); w.reps[x.kind].add(x.rep); w.last = Math.max(w.last, x.rep);
     const K = I ? I.keys[msSheetOf(x.kind, I)] || new Set() : new Set();
+    const nth = msNth();
     for (const r of x.rows) {
-      const k = msKey(r.card, r.amtC, r.date, r.auth, r.term);
+      const k = nth(msKey(r.card, r.amtC, r.date, r.auth, r.term));
       if (K.has(k) || seen[r.kind].has(k)) { w.dup++; continue; }
       seen[r.kind].add(k); w[r.kind].push(r);
       if (I && !simple && !I.tids.has(msNorm(r.term))) newT.set(r.term, (newT.get(r.term) || 0) + 1);
@@ -6542,12 +6546,49 @@ function msProfile(wb, I, mer) {
 // the month file is big (SBST: 460,000 cells, 10-25 s to read on a slow laptop): the copy read when it was dropped is used once
 // for the next download instead of reading the file again (it is changed by the build, so a second download reads it afresh)
 const msWb = async buf => { const c = MS.pw; MS.pw = null; return c && c.buf === buf ? c.wb : loadXlsx(buf); };
-async function msBuild() {
+// what goes into a downloaded statement: the user's ticks, remembered
+const MS_OPT = { sheets: ['SUMMARY', 'credit', 'debit', 'MIX', 'AMEX'], by: ['day', 'type', 'term'] }, MS_BY = { day: 'By day', type: 'By card type', term: 'By terminal (TID)' };
+const msOn = (g, k) => !((MS.off || {})[g] || []).includes(k);   // what is NOT ticked is kept, so something new starts ticked
+// first sheet of a filled statement: totals by day / card type / terminal, live SUMIFS on the transaction sheets, checked against the CSVs
+function msSummary(wb, PL) {
+  const name = (MS.projects.find(p => p.id === MS.sel) || { name: 'MERCHANT' }).name, amex = !!wb.getWorksheet('AMEX'), all = [];
+  PL.weeks.forEach(w => [['credit', amex ? w.C : [...w.C, ...w.X]], ['debit', w.D], ['AMEX', amex ? w.X : []]].forEach(([k, a]) => a.forEach(r => all.push([k, r]))));
+  const K = ['credit', 'debit', 'AMEX'].filter(k => all.some(x => x[0] === k)), n = K.length, live = K.every(k => wb.getWorksheet(k) && msOn('sheets', k));
+  const L = c => String.fromCharCode(64 + c), MON = '#,##0.00;(#,##0.00);"-"', bd = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } }, B = { font: { bold: true }, fill: msFill('FFDDEBF7') };
+  const old = wb.getWorksheet('SUMMARY'); if (old) wb.removeWorksheet(old.id);
+  const ws = wb.addWorksheet('SUMMARY', { pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1, horizontalCentered: true } }); ws.orderNo = -1;
+  const put = (r, c, v, f, o) => { const x = ws.getCell(r, c); x.value = v; x.border = bd; if (f) x.numFmt = f; Object.assign(x, o || {}); }, fx = (formula, result) => live ? { formula, result } : result;
+  const ds = all.map(x => x[1].date), from = ds.reduce((a, b) => Math.min(a, b), Infinity), to = ds.reduce((a, b) => Math.max(a, b), 0), tot = all.reduce((a, x) => a + x[1].amtC, 0);
+  ws.getCell('A1').value = `${name} - MERCHANT STATEMENT SUMMARY`; ws.getCell('A1').font = { bold: true, size: 14 };
+  ws.getCell('A2').value = all.length ? `Transactions ${msD(from)} - ${msD(to)}` : 'No transactions'; ws.getCell('A2').font = { color: { argb: 'FF595959' } };
+  for (let c = 1; c <= n + 3; c++) ws.getColumn(c).width = c === 1 ? 24 : 17;
+  let r = 4;
+  // the CSVs against this file: a CSV of another month or a transaction skipped as a repeat shows here, never silently
+  const csv = MS.csv.reduce((a, x) => a + x.rows.reduce((b, y) => b + y.amtC, 0), 0), cn = MS.csv.reduce((a, x) => a + x.rows.length, 0), same = csv === tot && cn === all.length;
+  [['', 'Total (RM)', 'No. of transactions'], ['Bank CSVs', csv / 100, cn], ['This file', tot / 100, all.length], [same ? 'MATCH' : 'DIFFERENCE', (tot - csv) / 100, all.length - cn]].forEach((v, i) => { v.forEach((y, j) => put(r, j + 1, y, i && j ? (j === 1 ? MON : '#,##0') : null, i === 3 ? { font: { bold: true }, fill: msFill(same ? 'FFC6EFCE' : 'FFFFC7CE') } : i ? null : B)); r++; });
+  [['day', 'Date', x => x.date, 'E', (a, b) => a - b], ['type', 'Card type', x => x.f[8], 'Q'], ['term', 'Terminal (TID)', x => +x.f[6] || x.f[6], 'M']].filter(o => msOn('by', o[0])).forEach(([id, head, key, col, cmp]) => {
+    const D = new Map(); all.forEach(([k, x]) => { const q = key(x), d = D.get(q) || D.set(q, { n: 0, t: 0 }).get(q); d[k] = (d[k] || 0) + x.amtC; d.n++; d.t += x.amtC; });
+    const keys = [...D.keys()].sort(cmp || ((a, b) => D.get(b).t - D.get(a).t)); r++;
+    ws.getCell(r, 1).value = MS_BY[id].toUpperCase(); ws.getCell(r, 1).font = { bold: true, size: 12 }; r++;
+    [head, ...K.map(k => k[0].toUpperCase() + k.slice(1) + ' (RM)'), 'Total (RM)', 'No. of transactions'].forEach((h, i) => put(r, i + 1, h, null, { font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: msFill('FF305496'), alignment: { horizontal: 'center', vertical: 'middle', wrapText: true } })); r++;
+    const s = r;
+    keys.forEach(q => { const x = D.get(q); put(r, 1, id === 'day' ? new Date(q) : q, id === 'day' ? 'dd/mm/yyyy' : null, { alignment: { horizontal: 'left' } });
+      K.forEach((k, j) => put(r, 2 + j, fx(`SUMIFS('${k}'!$C:$C,'${k}'!$${col}:$${col},$A${r})`, (x[k] || 0) / 100), MON));
+      put(r, 2 + n, fx(`SUM(B${r}:${L(1 + n)}${r})`, x.t / 100), MON); put(r, 3 + n, fx(K.map(k => `COUNTIFS('${k}'!$${col}:$${col},$A${r})`).join('+'), x.n), '#,##0'); r++; });
+    const sum = f => keys.reduce((a, q) => a + (f(D.get(q)) || 0), 0), T = c => `SUM(${L(c)}${s}:${L(c)}${r - 1})`;
+    put(r, 1, 'TOTAL', null, B); K.forEach((k, j) => put(r, 2 + j, { formula: T(2 + j), result: sum(d => d[k]) / 100 }, MON, B));
+    put(r, 2 + n, { formula: T(2 + n), result: sum(d => d.t) / 100 }, MON, B); put(r, 3 + n, { formula: T(3 + n), result: sum(d => d.n) }, '#,##0', B); r++;
+  });
+  if (r > 75) ws.pageSetup.fitToHeight = 0;   // one page while it can still be read
+}
+async function msBuild(summary, t0) {
   const wb = await msWb(MS.wb.buf), I = msInspect(wb, MS.wb.name), PL = msPlan(), mer = (MS.csv[0] || {}).mer || '?';
   const prof = msProfile(wb, I, mer), used = new Set(), res = [];
   Object.values(I.banners).flat().forEach(b => b.argb && used.add(b.argb));
   // shared formulas → plain per-row formulas, so rows can move freely
   for (const sn of MS_SHEETS) { const ws = wb.getWorksheet(sn); if (!ws) continue; for (let r = 2, L = msLast(ws); r <= L; r++) { const row = ws.getRow(r); [[22, prof.fV], [23, prof.fW]].forEach(([c, F]) => { const v = row.getCell(c).value; if (v && typeof v === 'object' && (v.sharedFormula || v.shareType)) row.getCell(c).value = { formula: F(r) }; }); } }
+  // reading + writing one row costs about the same on a given PC: measured while the first sheets are filled, the save takes about 4 times the fill
+  const rows = PL.weeks.reduce((a, w) => a + w.C.length + w.D.length + w.X.length, 0), tF = Date.now(); let done = 0;
   for (const w of PL.weeks) {
     await tick();   // let the page breathe between weeks (slow laptops)
     const ex = Object.values(I.banners).flat().find(b => b.mon === w.mon);
@@ -6555,7 +6596,9 @@ async function msBuild() {
     const ctx = { prof, color, month: PL.month, monthly: PL.monthly, pal: I.pal }, o = { label: w.label };
     for (const sn of MS_SHEETS) {
       const ws = wb.getWorksheet(sn), X = I.amex ? [] : w.X, recs = sn === 'credit' ? [...w.C, ...X] : sn === 'debit' ? w.D : sn === 'AMEX' ? w.X : [...w.C, ...X, ...w.D];
-      if (ws && recs.length) o[sn] = msWrite(ws, w.mon, recs, ctx);
+      if (summary && !msOn('sheets', sn)) continue;
+      if (sn === 'MIX' && summary && (res.noMix || (done > 2000 && Date.now() - t0 + (Date.now() - tF) / done * rows * 2 * 5 > MS_SLOW))) { res.noMix = true; continue; }
+      if (ws && recs.length) { o[sn] = msWrite(ws, w.mon, recs, ctx); done += recs.length; }
     }
     res.push(o);
   }
@@ -6564,6 +6607,11 @@ async function msBuild() {
   PL.newT.forEach(([t]) => { const c = clean(MS.names[t] || ''); if (c) addTo(tid, /^\d+$/.test(t) ? +t : t, c); });
   PL.newC.forEach(([t]) => addTo(ct, t, MS.types[t] || msGuessType(t)));
   await DB.set('msProf', MS.prof); await DB.set('msNames', MS.names);
+  if (summary) {
+    if (msOn('sheets', 'SUMMARY')) msSummary(wb, PL);
+    MS_SHEETS.forEach(sn => { const ws = wb.getWorksheet(sn); if (ws && (!msOn('sheets', sn) || (sn === 'MIX' && res.noMix))) wb.removeWorksheet(ws.id); });
+    wb.views = [{ ...(wb.views && wb.views[0] || {}), firstSheet: 0, activeTab: 0 }]; wb.worksheets.forEach((w, i) => (w.views || []).forEach(v => { v.tabSelected = !i; }));
+  }
   const buf = await wb.xlsx.writeBuffer();
   return { blob: new Blob([buf], { type: XLSX_MIME }), res };
 }
@@ -6572,7 +6620,7 @@ async function msQuick(blank) {
   const base = blank ? null : (MS.data[MS.sel] || {}).base, have = new Map(), bk = r => `${r.kind}|${r.date}|${r.amtC}`;
   if (base) base.rows.forEach(r => { tx.push(r); have.set(bk(r), (have.get(bk(r)) || 0) + 1); });
   let added = 0;
-  (blank ? [] : MS.csv).slice().sort((a, b) => a.rep - b.rep).forEach(x => x.rows.forEach(r => { const k = r.kind + msKey(r.card, r.amtC, r.date, r.auth, r.term); if (!r.date || seen.has(k)) return; seen.add(k); const n = have.get(bk(r)); if (n) { have.set(bk(r), n - 1); return; } tx.push(r); added++; }));
+  (blank ? [] : MS.csv).slice().sort((a, b) => a.rep - b.rep).forEach(x => { const nth = msNth(); x.rows.forEach(r => { const k = nth(r.kind + msKey(r.card, r.amtC, r.date, r.auth, r.term)); if (!r.date || seen.has(k)) return; seen.add(k); const n = have.get(bk(r)); if (n) { have.set(bk(r), n - 1); return; } tx.push(r); added++; }); });
   tx.sort((a, b) => a.date - b.date || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0) || a.amtC - b.amtC);
   const days = [...new Set(tx.map(r => r.date))], hasX = tx.some(r => r.kind === 'X'), K = hasX ? ['C', 'D', 'X'] : ['C', 'D'];
   const wb = new ExcelJS.Workbook(); wb.calcProperties = { fullCalcOnLoad: true };
@@ -6625,28 +6673,43 @@ async function msQuick(blank) {
 const msGuessType = t => /FOREIGN|AMEX|JCB/i.test(t) ? 'FOREIGN' : 'LOCAL';
 const msOutName = () => MS.wb.name.replace(/\.xls[xm]?$/i, '') + '.xlsx';
 
+// keep the header row only. Never ws.columnCount per cell here: it walks every row each time (SBST froze the page for minutes)
+const msEmpty = ws => { ws._rows.length = Math.min(ws._rows.length, 1); };
+// the format file's old transactions / thousands of coloured empty rows are not needed (every filled row gets its own style):
+// cut them from the sheet XML before ExcelJS reads it. The first 60 rows stay, they show the format
+async function msHead(buf) {
+  const z = await JSZip.loadAsync(buf);
+  for (const n of Object.keys(z.files)) {
+    if (!/^xl\/worksheets\/[^/]+\.xml$/.test(n)) continue;
+    const t = await z.file(n).async('string'); if (!/<c r="W1"/.test(t)) continue;   // W1: credit / debit / MIX / AMEX only, never TID or CardType
+    const a = t.search(/<row [^>]*?\br="62"/), b = t.indexOf('</sheetData>'); if (a > 0 && b > a) z.file(n, t.slice(0, a) + t.slice(b));
+  }
+  return z.generateAsync({ type: 'arraybuffer' });
+}
 // MS / KT (no month file of their own): same Merchant statement tool format as the one dropped (e.g. TBS), emptied, filled with this project's CSVs
+const MS_SLOW = 30000;   // ms the user is willing to wait
 async function msFull() {
+  const t0 = Date.now();
   const P = MS.projects.find(p => p.id === MS.sel) || { name: 'MERCHANT', id: '' }, keep = [MS.wb, MS.info];
-  let buf = MS.fmt.buf; const w0 = await loadXlsx(buf), I0 = msInspect(w0, MS.fmt.name);
+  const buf = MS.fmt.buf, w0 = await loadXlsx(await msHead(buf)), I0 = msInspect(w0, MS.fmt.name), m0 = I0.month;
+  I0.month = null;   // the month is the CSVs' own: an OCT format filled with NOV CSVs is a NOV file (it came out empty)
   MS.info = I0; const PL = msPlan(); MS.info = keep[1];   // plan as the format file sees it (monthly banner)
-  if (I0.data) { for (const sn of MS_SHEETS) { const ws = w0.getWorksheet(sn); if (!ws) continue; for (let r = msLast(ws); r >= 2; r--) { const row = ws.getRow(r); for (let c = 1; c <= Math.max(MS_N, ws.columnCount); c++) { const cell = row.getCell(c); cell.value = null; cell.style = {}; } row.height = undefined; } } }
+  if (I0.data) { for (const sn of MS_SHEETS) { const ws = w0.getWorksheet(sn); if (!ws) continue; msEmpty(ws); } }
   const lb = PL.weeks[0] && PL.weeks[0].label;   // empty sheets (no debit / AMEX this month) still get the month banner
   if (lb) MS_SHEETS.forEach(sn => { const ws = w0.getWorksheet(sn), x = ws && ws.getCell(2, 1); if (x && (I0.data || /^NAMA BULAN/i.test(msTxt(x.value).trim()))) x.value = lb; });
-  buf = await w0.xlsx.writeBuffer();
   let name = MS.fmt.name.replace(/\.xls[xm]?$/i, ''); const n0 = name;
   MS.projects.filter(q => q.id !== P.id).forEach(q => q.kw.forEach(k => { name = name.replace(new RegExp(`(^|[^A-Z0-9])${k}(?=[^A-Z0-9]|$)`, 'i'), `$1${P.name}`); }));
   if (name === n0 && !new RegExp(`(^|[^A-Z0-9])${P.name}(?=[^A-Z0-9]|$)`, 'i').test(name)) name += ' ' + P.name;
-  if (PL.month && I0.month !== PL.month) name = MS_MRE.test(name) ? name.replace(MS_MRE, (x, p) => p + MS_MON[PL.month % 100 - 1]) : name + ' ' + MS_MON[PL.month % 100 - 1];
+  if (PL.month && m0 !== PL.month) name = MS_MRE.test(name) ? name.replace(MS_MRE, (x, p) => p + MS_MON[PL.month % 100 - 1]) : name + ' ' + MS_MON[PL.month % 100 - 1];
   try {
-    const w1 = await loadXlsx(buf); MS.wb = { name: name + '.xlsx', buf }; MS.info = msInspect(w1, MS.wb.name); MS.pw = { buf, wb: w1 };
-    const { blob, res } = await msBuild(); return { name: name + '.xlsx', blob, res };
-  } finally { [MS.wb, MS.info] = keep; }
+    MS.wb = { name: name + '.xlsx', buf }; MS.info = msInspect(w0, MS.wb.name); if (PL.month) { MS.info.month = PL.month; MS.info.monthGuess = false; } MS.pw = { buf, wb: w0 };
+    const { blob, res } = await msBuild(true, t0); return { name: name + '.xlsx', blob, res, noMix: res.noMix };
+  } finally { [MS.wb, MS.info] = keep; MS.pw = null; }
 }
 async function msTemplate() {
   const wb = await msWb(MS.wb.buf), I = MS.info, mer = (MS.csv[0] || {}).mer || Object.keys(MS.prof)[0] || '?';
   msProfile(wb, I, mer);
-  for (const sn of MS_SHEETS) { const ws = wb.getWorksheet(sn); if (!ws) continue; for (let r = msLast(ws); r >= 2; r--) { const row = ws.getRow(r); for (let c = 1; c <= Math.max(MS_N, ws.columnCount); c++) { const cell = row.getCell(c); cell.value = null; cell.style = {}; } row.height = undefined; } }
+  for (const sn of MS_SHEETS) { const ws = wb.getWorksheet(sn); if (!ws) continue; msEmpty(ws); }
   await DB.set('msProf', MS.prof);
   const m = I.month || msYM(Date.now()), nx = m % 100 === 12 ? (Math.floor(m / 100) + 1) * 100 + 1 : m + 1, nm = MS_MON[nx % 100 - 1];
   const base = MS.wb.name.replace(/\.xls[xm]?$/i, ''), name = MS_MRE.test(base) ? base.replace(MS_MRE, (x, p) => p + nm) : base + ' ' + nm;
@@ -6679,7 +6742,8 @@ EXT.report.push(async (file, tables, text, chip) => {
   const raw = new TextDecoder('utf-8').decode(await file.arrayBuffer());
   if (!/MONTHLY TOTAL SALES SUMMARY/i.test(raw)) return null;
   const mer = ((raw.match(/Merchant ID\s*:\s*,\s*(\d+)/i) || [])[1] || '').trim(), days = new Map(); let n = 0;
-  raw.split(/\r?\n/).forEach(l => { const c = l.split(','), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(c[0].trim()); if (!m) return; const t = msTs(`${m[3]}/${m[2]}/${m[1]}`); days.set(t, (days.get(t) || 0) + Math.round(parseFloat(c[2]) * 100)); n += parseInt(c[6]) || 0; });
+  raw.split(/\r?\n/).forEach(l => { const c = l.replace(/"([^"]*)"/g, (x, v) => v.replace(/,/g, '')).split(','), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(c[0].trim()), s = m ? `${m[3]}/${m[2]}/${m[1]}` : c[0].trim(); if (!/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s)) return; const t = msTs(s);   // a copy saved from Excel has 1/11/2026 and "1,234.00"
+  days.set(t, (days.get(t) || 0) + Math.round(parseFloat(c[2]) * 100)); n += parseInt(c[6]) || 0; });
   let P = msByMer(mer) || msByFile(file.name);
   if (!P) { P = { id: 'M' + mer, name: 'Merchant ' + mer, mers: [mer], kw: [] }; MS.projects.push(P); await msSaveProj(); }
   MS.sel = P.id;
@@ -6712,9 +6776,10 @@ async function msAddCsv(x, chip, src) {
   return chip;
 }
 EXT.load.push(async () => {
+  MS.off = await DB.get('msOff', null) || { by: ['term'] };   // by terminal starts unticked: without it SUMMARY is one page
   MS.fmt = await DB.get('msFmt', null); MS.prof = await DB.get('msProf', null) || {}; MS.names = await DB.get('msNames', null) || {};
   MS.projects = await DB.get('msProjects', null) || []; MS_SEED.forEach(q => { const P = MS.projects.find(p => p.id === q.id); if (!P) MS.projects.push(JSON.parse(JSON.stringify(q))); else q.mers.forEach(m => { if (!P.mers.includes(m)) P.mers.push(m); }); });
-  const seeded = new Set(MS_SEED.flatMap(q => q.mers)); MS.projects = MS.projects.filter(p => !(/^M\d/.test(p.id) && p.mers.every(m => seeded.has(m))));
+  const seeded = new Set(MS_SEED.flatMap(q => q.mers)); MS.projects = MS.projects.filter(p => !(/^M\d/.test(p.id) && p.mers.every(m => seeded.has(m) || seeded.has('0' + m))));
 });
 { const i = TABS.findIndex(t => t[0] === 'P'); TABS.splice(i < 0 ? TABS.length : i, 0, ['M', 'Merchant Statement', 'CSV DVS04A/E → credit · debit · MIX']); }
 
@@ -6749,10 +6814,11 @@ EXT.render.M = function renderM() {
     h += `</section>`;
   }
   const cs = MS.csv.slice().sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0) || a.rep - b.rep);
-  h += `<section class="card"><h3>CSV check <span class="pill">${cs.length} files</span></h3><div class="scroll"><table class="t dense"><tr><th>File</th><th>Type</th><th>Report</th><th class="r">Transactions</th><th class="r">Row total</th><th class="r">Total Debit Amount (CSV)</th><th></th></tr>${cs.map(x => { const s = sum(x.rows), ok = (x.totC == null || x.totC === s) && (!x.items || x.items === x.rows.length); return `<tr><td>${esc(x.name)}</td><td>${x.kind === 'C' ? 'credit' : 'debit'}</td><td>${x.rep ? msD(x.rep) : '?'}</td><td class="r">${x.rows.length}</td><td class="r">${fmtC(s)}</td><td class="r">${x.totC == null ? '-' : fmtC(x.totC)}</td><td>${ok ? '<span class="tag ok">match</span>' : '<span class="tag bad">no match</span>'}</td></tr>`; }).join('')}</table></div>
+  h += `<section class="card"><h3>CSV check <span class="pill">${cs.length} files</span></h3><div class="scroll"><table class="t dense"><tr><th>File</th><th>Type</th><th>Report</th><th class="r">Transactions</th><th class="r">Row total</th><th class="r">Total Debit Amount (CSV)</th><th></th></tr>${cs.map(x => { const s = sum(x.rows), ok = (x.totC == null || x.totC === s) && (!x.items || x.items === x.rows.length); return `<tr><td>${esc(x.name)}</td><td>${{ C: 'credit', D: 'debit', X: 'AMEX' }[x.kind]}</td><td>${x.rep ? msD(x.rep) : '?'}</td><td class="r">${x.rows.length}</td><td class="r">${fmtC(s)}</td><td class="r">${x.totC == null ? '-' : fmtC(x.totC)}</td><td>${ok ? '<span class="tag ok">match</span>' : '<span class="tag bad">no match</span>'}</td></tr>`; }).join('')}</table></div>
   ${base ? `<p class="hint">Existing Excel: <b>${esc(base.name)}</b> · ${base.rows.length} transactions · RM${fmtC(base.rows.reduce((a, r) => a + r.amtC, 0))} — new CSVs are appended to it (existing ones skipped).</p>` : ''}
   ${(() => { const M = (MS.data[MS.sel] || {}).mth; if (!M || !MS.csv.length) return ''; const b = Object.values(M).reduce((a, m) => a + m.totC, 0), c = MS.csv.reduce((a, x) => a + x.rows.reduce((y, r) => y + r.amtC, 0), 0); return `<p class="hint ${b === c ? '' : 'bad'}">Bank check (MTH): CSV RM${fmtC(c)} · bank RM${fmtC(b)} ${b === c ? '✓ match' : '· diff RM' + fmtC(c - b)}</p>`; })()}
   ${msSimple() && !MS.wb && MS.csv.length && !MS.fmt ? `<p class="hint">Want the full <b>Merchant statement tool</b> format (credit · debit · MIX · AMEX)? Drop a Merchant statement tool file once (e.g. TBS) — its format is remembered for MS / KT.</p>` : ''}
+  ${msSimple() && !MS.wb && MS.fmt && MS.csv.length ? `<div class="row"><b>Sheets in the file</b>${MS_OPT.sheets.map(k => `<label><input type="checkbox" data-act="msopt" data-g="sheets" data-v="${k}" ${msOn('sheets', k) ? 'checked' : ''}> ${k}</label>`).join(' ')}</div>${msOn('sheets', 'SUMMARY') ? `<div class="row"><b>SUMMARY shows</b>${MS_OPT.by.map(k => `<label><input type="checkbox" data-act="msopt" data-g="by" data-v="${k}" ${msOn('by', k) ? 'checked' : ''}> ${MS_BY[k]}</label>`).join(' ')}</div>` : ''}` : ''}
   <div class="actions">${msSimple() && !MS.wb && MS.fmt && MS.csv.length ? `<button class="btn ok" data-act="msfull">Download merchant statement ${esc(MS.projects.find(p => p.id === MS.sel).name)}</button>` : ''}${MS.csv.length || base ? (msSimple() && !MS.wb && MS.fmt && MS.csv.length ? `<button class="btn" data-act="msquick">Simple Excel (date &amp; amount)</button>` : `<button class="btn ok" data-act="msquick">Download Excel${base ? ' (updated)' : ''}</button>`) : ''}${MS.wb && PL.weeks.some(w => w.C.length || w.D.length || w.X.length) ? `<button class="btn pri" data-act="msdl">⬇ ${esc(fname(msOutName()))}</button>` : ''}${!MS.wb ? `<button class="btn" data-act="msblank">Blank Excel template</button>` : ''}${MS.wb ? `<button class="btn" data-act="mstpl">Blank template for next month</button>` : ''}<span class="sp"></span><button class="btn sm" data-act="msclr">Clear this project</button></div></section>`;
   panel().innerHTML = h;
 };
@@ -6764,7 +6830,7 @@ document.addEventListener('click', async e => {
     if (miss.length && !confirm(`${miss.length} new TID(s) without an operator name (${miss.map(x => x[0]).join(', ')}) — the Company column will be empty for those transactions. Continue?`)) return;
     await busy('Appending week to month file…', async () => { const { blob, res } = await msBuild(); saveBlob(msOutName(), blob); toast(res.map(o => `${o.label}: ${MS_SHEETS.map(s => o[s] ? `${s} +${o[s].added}` : '').filter(Boolean).join(' · ')}`).join(' | ')); });
   }
-  else if (a === 'msfull') await busy('Filling Merchant statement tool…', async () => { const q = await msFull(); saveBlob(q.name, q.blob); toast(q.res.map(o => `${o.label}: ${MS_SHEETS.map(s => o[s] ? `${s} +${o[s].added}` : '').filter(Boolean).join(' · ')}`).join(' | ')); });
+  else if (a === 'msfull') await busy('Filling Merchant statement tool…', async () => { const q = await msFull(); saveBlob(q.name, q.blob); toast((q.noMix ? 'Big month: saved as SUMMARY + separate sheets, without MIX (it repeats credit + debit) | ' : '') + q.res.map(o => `${o.label}: ${MS_SHEETS.map(s => o[s] ? `${s} +${o[s].added}` : '').filter(Boolean).join(' · ')}`).join(' | ')); });
   else if (a === 'msquick') await busy('Preparing new Excel…', async () => { const q = await msQuick(); saveBlob(q.name, q.blob); toast(`${q.n} transactions · ${q.days} days${q.added != null ? ` · +${q.added} new` : ''}`); });
   else if (a === 'msblank') { const q = await msQuick(true); saveBlob(q.name, q.blob); }
   else if (a === 'mstpl') await busy('Preparing template…', async () => { const t = await msTemplate(); saveBlob(t.name, t.blob); });
@@ -6788,6 +6854,11 @@ document.addEventListener('change', async e => {
     MS.projects = MS.projects.filter(p => p !== P); delete MS.data[P.id]; MS.sel = Q.id; await msSaveProj(); renderAll();
   }
   if (t.dataset.act === 'msname') { MS.names[t.dataset.v] = clean(t.value); await DB.set('msNames', MS.names); }
+  if (t.dataset.act === 'msopt') {
+    const g = t.dataset.g, o = MS.off || (MS.off = {}), off = (o[g] || []).filter(k => k !== t.dataset.v); if (!t.checked) off.push(t.dataset.v);
+    if (g === 'sheets' && off.length === MS_OPT.sheets.length) { t.checked = true; toast('Keep at least one sheet', 'bad'); return; }
+    o[g] = off; await DB.set('msOff', o); renderAll();
+  }
   if (t.dataset.act === 'mstype') MS.types[t.dataset.v] = t.value;
 });
 
@@ -9477,7 +9548,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.51';
+const SE_VER = 'v1.52';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
