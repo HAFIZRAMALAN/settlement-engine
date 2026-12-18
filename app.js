@@ -7645,6 +7645,8 @@ function rcLump(a, b, A, B, m) {
   return { lump: { off }, skip: [], A, B, mt: [], amt: [], tolL: [], cross: [], fz: [], grp: [], net0: [], fall: [], dup: [], kur: [], leb: [], cleared: [], days: Object.values(days).sort((p, q) => p.d < q.d ? -1 : 1) };
 }
 const rcForce = () => ['A', 'B'].map(s => RC[s].force ? `#${s}:${RC[s].force.amt}` : '').join('');
+// after a setting changes: the new result in a toast, so the user sees the report changed (the result card is far above the settings)
+function rcSaid() { const R = RC.res; if (!R) return; const c = L => R.lump ? 0 : L.reduce((t, x) => t + x.c, 0); toast(`Compared again on ${RC.m.keyA || '—'} = ${RC.m.keyB || '—'}: SHORT ${R.kur.length.toLocaleString()} (RM ${rcRM(c(R.kur))}) · EXTRA ${R.leb.length.toLocaleString()} (RM ${rcRM(c(R.leb))})${rcEvidence(R, RC.m).insuff ? ' · ✗ INSUFFICIENT EVIDENCE' : ''} — Report and Excel use this`); }
 function rcRun() {
   const a = rcSide('A'), b = rcSide('B'); RC.res = null; if (!a.T.length || !b.T.length) return;
   let auto = null; const sig = rcSig(a, b) + rcForce(); if (!RC.m || RC.m.sig !== sig) { const saved = RC.prof[sig]; auto = rcAutoAll(a, b); RC.m = { ...(saved ? { ...auto, ...saved, hits: undefined } : auto), sig }; if (!saved) auto = null;
@@ -7879,7 +7881,7 @@ EXT.render.R = function renderR() {
   // a side: its files, and per file only the sheets that are really used; the other sheets (summary, print, pivot) folded away
   const S = rcSrc(), F = rcFind(S, RC.q), sug = rcSuggest(F.length ? F : S), useful = S.filter(x => x.kind !== 'summary' && x.kind !== 'other');
   const topics = Object.keys(RC_SYN).filter(k => k !== 'BANK' && S.some(x => RC_SYN[k].some(y => x.text.includes(y))));
-  const srow = x => `<tr><td><b>${esc(x.name)}</b>${x.files.length > 1 ? `<br><small class="muted">${esc(x.files.slice(0, 3).join(', '))}${x.files.length > 3 ? '…' : ''}</small>` : ''}</td><td>${RC_KIND[x.kind]}</td><td>${x.from ? `${rcDmy(x.from)} – ${rcDmy(x.to)}` : '—'}</td><td class="r">${x.nrow.toLocaleString()}</td><td class="r">${x.amtC ? rcRM(x.total) : '—'}</td><td class="muted">${esc(x.refs[0] || '')}</td><td><label class="chk" title="what should be there"><input type="checkbox" data-act="rcpick" data-s="A" data-v="${x.i}" ${RC.pickA.includes(x.i) ? 'checked' : ''}> A</label> <label class="chk" title="what arrived"><input type="checkbox" data-act="rcpick" data-s="B" data-v="${x.i}" ${RC.pickB.includes(x.i) ? 'checked' : ''}> B</label></td></tr>`;
+  const srow = x => `<tr><td style="white-space:nowrap"><label class="chk" title="what should be there"><input type="checkbox" data-act="rcpick" data-s="A" data-v="${x.i}" ${RC.pickA.includes(x.i) ? 'checked' : ''}> A</label> <label class="chk" title="what arrived"><input type="checkbox" data-act="rcpick" data-s="B" data-v="${x.i}" ${RC.pickB.includes(x.i) ? 'checked' : ''}> B</label></td><td><b>${esc(x.name)}</b>${x.files.length > 1 ? `<br><small class="muted">${esc(x.files.slice(0, 3).join(', '))}${x.files.length > 3 ? '…' : ''}</small>` : ''}</td><td>${RC_KIND[x.kind]}</td><td>${x.from ? `${rcDmy(x.from)} – ${rcDmy(x.to)}` : '—'}</td><td class="r">${x.nrow.toLocaleString()}</td><td class="r">${x.amtC ? rcRM(x.total) : '—'}</td><td class="muted">${esc(x.refs.slice(0, 4).join(', '))}</td></tr>`;
   let h = `<details class="card rcguide"${!RC.pool.length && !RC.guideShut ? ' open' : ''}><summary><b>How to reconcile</b> <small class="muted">5 steps</small> <button class="btn sm" data-act="rcguideprint" style="float:right">🖨 Print</button></summary>${RC_GUIDE}</details>
   <section class="card rcz" data-rcside="P"><h3>1 · Drop every file <small class="muted">listings, settlements, master summaries, bank statements — xlsx · csv · zip</small></h3>
     <div class="row"><label class="btn pri">Choose files<input type="file" multiple hidden data-act="rcpool" accept=".xlsx,.xlsm,.csv,.txt,.zip"></label><span class="muted">or drop them anywhere on this page</span>${RC.pool.length ? `<button class="btn sm" data-act="rcpoolclr">Clear all</button>` : ''}</div>
@@ -7890,7 +7892,7 @@ EXT.render.R = function renderR() {
     <p class="muted" style="white-space:normal">${RC.q ? `<b>${F.length}</b> of ${S.length} sources mention “${esc(RC.q)}”.` : `Found <b>${S.length}</b> sources in ${RC.pool.length} file(s): ${useful.length} with rows to compare, ${S.length - useful.length} summary / other tables.`}</p>
     ${sug.length ? `<h4>3 · Suggested comparisons</h4><table class="t dense"><tr><th>A · what should be there</th><th></th><th>B · what arrived</th><th>Why</th><th></th></tr>${sug.map((g, k) => `<tr><td><b>${esc(g.a.name)}</b><br><small class="muted">${RC_KIND[g.a.kind]} · ${g.a.nrow.toLocaleString()} rows${g.a.from ? ` · ${rcDmy(g.a.from)}–${rcDmy(g.a.to)}` : ''}</small></td><td>↔</td><td><b>${esc(g.b.name)}</b><br><small class="muted">${RC_KIND[g.b.kind]} · ${g.b.nrow.toLocaleString()} rows${g.b.from ? ` · ${rcDmy(g.b.from)}–${rcDmy(g.b.to)}` : ''}</small></td><td>${esc(g.why)}</td><td><button class="btn pri sm" data-act="rcsug" data-v="${k}">Compare</button> <button class="btn sm" data-act="rcsug" data-v="${k}" data-swap="1" title="Swap A and B">⇄</button></td></tr>`).join('')}</table>` : `<p class="banner">No pair with shared references found${RC.q ? ` for “${esc(RC.q)}”` : ''} — pick A and B yourself below.</p>`}
     <details${sug.length ? '' : ' open'}><summary><b>Or choose yourself</b> — tick A (what should be there) and B (what arrived), any number of sources each</summary>
-    <div class="scroll"><table class="t dense"><tr><th>Source</th><th>Type</th><th>Period</th><th class="r">Rows</th><th class="r">Total RM</th><th>Reference</th><th>Use as</th></tr>${(RC.q ? F : S).filter(x => x.kind !== 'summary').map(srow).join('')}</table></div>
+    <div class="scroll"><table class="t dense"><tr><th>Use as</th><th>Source</th><th>Type</th><th>Period</th><th class="r">Rows</th><th class="r">Total RM</th><th>Reference columns</th></tr>${(RC.q ? F : S).filter(x => x.kind !== 'summary').map(srow).join('')}</table></div>
     ${(RC.q ? F : S).some(x => x.kind === 'summary') ? `<details><summary class="muted">${(RC.q ? F : S).filter(x => x.kind === 'summary').length} summary / pivot tables</summary><table class="t dense">${(RC.q ? F : S).filter(x => x.kind === 'summary').map(srow).join('')}</table></details>` : ''}
     <div class="actions">${RC.pickA.length && RC.pickB.length ? `<button class="btn pri" data-act="rcgo">Compare ${RC.pickA.length} with ${RC.pickB.length}</button>` : `<small class="muted">Tick A and B in the table above, then Compare appears here.</small>`}</div></details></section>`;
   }
@@ -7959,11 +7961,11 @@ EXT.render.R = function renderR() {
     else if (a === 'rcq') { RC.q = t.value.trim(); renderAll(); }
     else if (a === 'rcpick') { const L = t.dataset.s === 'A' ? RC.pickA : RC.pickB, v = +t.dataset.v, k = L.indexOf(v); if (t.checked && k < 0) L.push(v); if (!t.checked && k >= 0) L.splice(k, 1); renderAll(); }
     else if (a === 'rctbl') { const tb = RC[t.dataset.s].files[+t.dataset.i].tables[+t.dataset.j]; tb.off = !t.checked; tb.autoOff = false; const old = RC.m; RC.m = null; rcRun(); if (RC.m) RC.m.tblSet = 1; if (old && RC.m && !RC.prof[RC.m.sig]) Object.assign(RC.m, { keyA: old.keyA, keyB: old.keyB, amtA: old.amtA, amtB: old.amtB, dateA: old.dateA, dateB: old.dateB, comp: old.comp, tol: old.tol }); rcRun(); renderAll(); }
-    else if (a === 'rcflt') { RC[t.dataset.s].flt = t.value; keep(); rcRun(); renderAll(); }
-    else if (a === 'rcl') { RC.m.lays[+t.dataset.i][t.dataset.f] = t.value; keep(); rcRun(); renderAll(); }
+    else if (a === 'rcflt') { RC[t.dataset.s].flt = t.value; keep(); rcRun(); renderAll(); rcSaid(); }
+    else if (a === 'rcl') { RC.m.lays[+t.dataset.i][t.dataset.f] = t.value; keep(); rcRun(); renderAll(); rcSaid(); }
     else if (a === 'rcst' || a === 'rcnote') { const o = RC.notes[t.dataset.k] = RC.notes[t.dataset.k] || {}; o[a === 'rcst' ? 'st' : 'note'] = t.value; o.at = new Date().toISOString().slice(0, 10); rcSave(); }
     else if (a === 'rcname') { RC[t.dataset.s].name = t.value.trim(); keep(); renderAll(); }
-    else if (a === 'rcm') { RC.m[t.dataset.f] = t.type === 'checkbox' ? t.checked : t.type === 'number' ? Math.max(0, +t.value || 0) : t.value === 'true' ? true : t.value === 'false' ? false : t.value; RC.m.hits = 0; keep(); rcRun(); renderAll(); } });
+    else if (a === 'rcm') { RC.m[t.dataset.f] = t.type === 'checkbox' ? t.checked : t.type === 'number' ? Math.max(0, +t.value || 0) : t.value === 'true' ? true : t.value === 'false' ? false : t.value; RC.m.hits = 0; keep(); rcRun(); renderAll(); rcSaid(); } });
   document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (!t || S.tab !== 'R') return; const a = t.dataset.act;
     if (a === 'rcqchip') { RC.q = t.dataset.v; renderAll(); return; }
     if (a === 'rcsug') { const S = rcSrc(), g = rcSuggest(rcFind(S, RC.q).length ? rcFind(S, RC.q) : S)[+t.dataset.v]; if (g) busy('Comparing…', async () => { t.dataset.swap ? rcUse([g.b], [g.a], g.mode) : rcUse([g.a], [g.b], g.mode); renderAll(); }); return; }
@@ -9385,7 +9387,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.49';
+const SE_VER = 'v1.50';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
