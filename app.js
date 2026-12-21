@@ -2861,8 +2861,7 @@ function eDocXml(P, rec, base) {
     + `<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="6" w:color="0E9FB8"/></w:pBdr><w:spacing w:after="160"/></w:pPr>${wRun('Daily Settlement Breakdown', '<w:color w:val="667884"/><w:sz w:val="21"/><w:szCs w:val="21"/>')}</w:p>`
     + `<w:p><w:pPr><w:spacing w:before="180" w:after="40"/></w:pPr>${wRun('Bus Operator : ', GREY)}${wFld('Company', rec.co)}</w:p>`
     + `<w:p><w:pPr><w:spacing w:after="200"/></w:pPr>${wRun('Settlement Date : ', GREY)}${dateFlds}</w:p>`
-    + `<w:p><w:pPr><w:spacing w:after="120"/></w:pPr>${wRun('Dear Sir/Madam,', BLK)}</w:p>`
-    + `<w:p><w:pPr><w:spacing w:after="220"/></w:pPr>${wRun('Please find below the Daily Settlement for ', BLK)}${wRun(name, '<w:b/><w:bCs/>' + BLK)}${wRun(' for ', BLK)}${dateFlds}${wRun('.', BLK)}</w:p>`;
+    + eWordTpl('greet', name, dateFlds, rec, BLK, 120) + eWordTpl('intro', name, dateFlds, rec, BLK, 220);
   const HB = '<w:b/><w:bCs/><w:color w:val="FFFFFF"/><w:sz w:val="18"/><w:szCs w:val="18"/>';
   let t = `<w:tbl><w:tblPr><w:tblW w:w="${tot}" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders><w:tblCellMar><w:left w:w="10" w:type="dxa"/><w:right w:w="10" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>${W.map(w => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   t += `<w:tr><w:trPr><w:trHeight w:val="${ms ? 1001 : 522}"/><w:tblHeader/></w:trPr>${['No.', 'Date', 'Company', ...P.cols.map(c => c.label)].map((h, j) => wCell(WC[j], wRun(h, HB), 'center', '0F2B3D')).join('')}</w:tr>`;
@@ -2877,6 +2876,11 @@ function eDocXml(P, rec, base) {
   const head = base.slice(0, base.indexOf('<w:body>') + 8), tail = base.slice(base.indexOf('</w:tbl>') + 8);
   return head + b + t + tail;
 }
+// a wording line of Email Merge settings as Word runs: {DATES} / {COMPANY} stay merge fields, {TERMINAL} bold
+function eWordTpl(k, name, dateFlds, rec, BLK, after) {
+  const t = typeof emT === 'function' ? emT(k) : '';
+  return t.split(/\n+/).filter(x => x.trim()).map(line => `<w:p><w:pPr><w:spacing w:after="${after}"/></w:pPr>${line.split(/(\{(?:TERMINAL|DATES|COMPANY|AMOUNT)\})/).map(x => x === '{TERMINAL}' ? wRun(name, '<w:b/><w:bCs/>' + BLK) : x === '{DATES}' ? dateFlds : x === '{COMPANY}' ? wFld('Company', rec.co) : x === '{AMOUNT}' ? wFld('FINAL_AMOUNT', wMoney(rec.total), true) : x ? wRun(x, BLK) : '').join('')}</w:p>`).join('');
+}
 const eUrl = p => 'file:///' + p.replace(/ /g, '%20');
 async function genEmailDocx(P) {
   const R = eRecords(P), zip = await JSZip.loadAsync(EDOCX, { base64: true }), pth = ePaths(P), name = eName(P);
@@ -2884,7 +2888,7 @@ async function genEmailDocx(P) {
   zip.file('word/document.xml', eDocXml(P, R[0], doc));
   let st = await zip.file('word/settings.xml').async('string');
   st = st.replace(/Data Source=[^;]*;/g, () => 'Data Source=' + xe(pth.full) + ';')
-    .replace(/<w:mailSubject w:val="[^"]*"\/>/, `<w:mailSubject w:val="${xe(`Daily Settlement for ${name} for the date of ${eDateRange(P)}`)}"/>`)
+    .replace(/<w:mailSubject w:val="[^"]*"\/>/, `<w:mailSubject w:val="${xe((typeof emT === 'function' ? emFill(emT('subj'), { TERMINAL: name, DATES: eDateRange(P) }) : `Daily Settlement for ${name} for the date of ${eDateRange(P)}`).replace(/\s+/g, ' ').trim())}"/>`)
     .replace(/<w:activeRecord w:val="\d+"\/>/, '<w:activeRecord w:val="1"/>');
   zip.file('word/settings.xml', st);
   let rel = await zip.file('word/_rels/settings.xml.rels').async('string');
@@ -2918,7 +2922,7 @@ function renderE() {
   const ts = [...new Set([...Object.keys(S.E.files || {}).filter(t => Object.keys(S.E.files[t]).length), ...Object.keys(S.E.sets)])];
   const setH = `<section class="card"><h3>Email Merge settings</h3><p class="hint">Folder where you will save the Excel file (Word looks for the data source here). Tokens: {MONTH} {YYYY} {YYMM} {TAG} {T}.</p>
     <label class="fld" style="display:block">Data source folder<input class="in" style="width:100%" data-act="eset" data-k="folder" value="${esc(S.setE.folder)}"></label>
-    <div class="row">${['KT', 'MS'].map(t => `<label class="fld">Terminal name ${t}<input class="in" style="min-width:280px" data-act="eset" data-k="names.${t}" value="${esc(S.setE.names[t] || '')}"></label>`).join('')}</div></section>`;
+    <div class="row">${['KT', 'MS'].map(t => `<label class="fld">Terminal name ${t}<input class="in" style="min-width:280px" data-act="eset" data-k="names.${t}" value="${esc(S.setE.names[t] || '')}"></label>`).join('')}</div>${typeof emTplHtml === 'function' ? emTplHtml() : ''}</section>`;
   if (!ts.length) { panel().innerHTML = empty('Drop the finished DAILY SETTLEMENT (KT / MS) above', 'Any number of days (1, 2, 3, 5…) and extra columns follow the Excel header. Drop Bus Operators Summary.xlsx to update the email directory.') + eDirHtml() + setH; return; }
   if (!ts.includes(S.eTerm)) S.eTerm = ts[0];
   let h = `<div class="seg">${ts.map(t => `<button class="${t === S.eTerm ? 'on' : ''}" data-act="eterm" data-v="${t}"><b>${t}</b> <small>${S.E.sets[t] ? esc(eDateRange(S.E.sets[t])) : 'no date picked'}</small></button>`).join('')}</div>`;
@@ -3007,7 +3011,7 @@ document.addEventListener('change', async e => {
     const lo = k(a), hi = k(b2); if (lo == null || hi == null) return;
     sel.days = ePool(S.eTerm).days.map(D => dKey(D.date)).filter(x => x >= Math.min(lo, hi) && x <= Math.max(lo, hi)); eApplySel(S.eTerm); renderE();
   }
-  if (t.dataset.act === 'eset') { const k = t.dataset.k; if (k.startsWith('names.')) S.setE.names[k.slice(6)] = clean(t.value); else S.setE[k] = t.value.trim(); await DB.set('setE', S.setE); renderE(); }
+  if (t.dataset.act === 'eset') { const k = t.dataset.k; if (k.startsWith('names.')) S.setE.names[k.slice(6)] = clean(t.value); else if (k.startsWith('tpl.')) (S.setE.tpl = S.setE.tpl || {})[k.slice(4)] = t.value.trim() === (EM_TPL[k.slice(4)] || '') ? '' : t.value.trim(); else S.setE[k] = t.value.trim(); await DB.set('setE', S.setE); renderE(); }
 });
 
 /* ====================== UI ====================== */
@@ -5063,6 +5067,27 @@ document.addEventListener('change', async e => {
 // the email already comes FROM finance, so no fixed Cc by default — each operator's own Cc comes from EMAIL_CC
 const emCfg = () => { const c = mlCfg(); if (!c.emerge || !c.emerge.v2) c.emerge = { cc: '', v2: true }; return c.emerge; };
 const emM = v => { const n = Math.round((+v || 0) * 100) / 100; if (Math.abs(n) < 0.005) return '-'; const s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return n < 0 ? `(${s})` : s; };
+// wording of the KT / MS settlement email, editable in Email Merge settings (empty box = this default)
+const EM_TPL = { subj: 'Daily Settlement for {TERMINAL} for the date of {DATES}', greet: 'Dear Sir/Madam,', intro: 'Please find below the Daily Settlement for {TERMINAL} for {DATES}.',
+  paid: 'Payment will be made to your registered bank account.', zero: 'There is no payment for this settlement period.',
+  owe: 'This settlement has a negative balance of RM {AMOUNT}. It will be deducted from your next settlement, and any amount not recovered remains payable to NSS IT Solution Sdn Bhd.',
+  close: 'Kindly notify us of any discrepancy at finance.nssit@gohub.com.my within three (3) working days, after which this settlement will be considered final.' };
+const EM_TL = [['subj', 'Subject'], ['greet', 'Greeting'], ['intro', 'Opening line'], ['paid', 'Line when paid (amount > 0)'], ['zero', 'Line when nothing to pay'], ['owe', 'Line when negative (undersales c/f)'], ['close', 'Closing line']];
+const emT = k => { const t = (S.setE && S.setE.tpl || {})[k]; return t != null && String(t).trim() ? String(t) : EM_TPL[k]; };
+// tokens → values; html: text escaped, {TERMINAL}/{COMPANY}/{AMOUNT} bold, emails as links, each line its own paragraph
+function emFill(s, v, html) {
+  if (!html) return s.replace(/\{(TERMINAL|DATES|COMPANY|AMOUNT)\}/g, (m, k) => v[k] ?? m);
+  return esc(s).replace(/(RM ?)?\{(TERMINAL|DATES|COMPANY|AMOUNT)\}/g, (m, rm, k) => v[k] == null ? m : k === 'DATES' ? (rm || '') + esc(v[k]) : `<b>${rm || ''}${esc(v[k])}</b>`)
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, e => `<a href="mailto:${e}" style="color:#0563C1">${e}</a>`);
+}
+const emPs = (s, v, m) => emFill(s, v, true).split(/\n+/).filter(x => x.trim()).map(x => `<p style="margin:${m}">${x}</p>`).join('');
+function emTplHtml() {
+  const T = (S.setE && S.setE.tpl) || {};
+  return `<details class="card"${Object.keys(T).some(k => String(T[k] || '').trim()) ? ' open' : ''}><summary><b>Email wording (KT / MS)</b> <span class="muted">— Outlook emails + Word mail merge. Tokens: {TERMINAL} {DATES} {COMPANY} {AMOUNT}. Clear a box = original wording. In the Word mail merge subject only {TERMINAL} {DATES} work.</span></summary>
+  <div style="display:grid;grid-template-columns:230px 1fr;gap:8px 12px;align-items:start;margin-top:8px">${EM_TL.map(([k, l]) => `<span style="padding-top:6px">${l}${T[k] && String(T[k]).trim() ? ' <span class="pill">edited</span>' : ''}</span><textarea class="in" rows="${k === 'subj' || k === 'greet' ? 1 : 2}" style="width:100%;max-width:none;resize:vertical;font:inherit" data-act="eset" data-k="tpl.${k}">${esc(emT(k))}</textarea>`).join('')}</div>
+  <p class="hint">The “Please note that this settlement includes …” line (undersales, monthly charges, refunds) stays automatic — it follows each operator's figures.</p>
+  <button class="btn" data-act="emtplreset">Back to the original wording</button></details>`;
+}
 const EM_F = "font-family:Calibri,Aptos,Arial,sans-serif";
 // wording that follows the operator's own figures: one-off columns (undersales, monthly charges, refunds…) and a negative final amount
 const EM_STD = /^(sales report|terminal charges|pickup charges|parking charges)$/i;
@@ -5075,7 +5100,7 @@ function emNotes(P, r) {
   const out = [];
   if (N.length) out.push(`Please note that this settlement includes ${N.length > 1 ? N.slice(0, -1).join(', ') + ' and ' + N[N.length - 1] : N[0]}.`);
   // negative = undersales c/f, recovered from the operator's next sales (same wording as the sent Mersing email 02/11/2026)
-  return { notes: out, owe: r.total < 0 ? `This settlement has a negative balance of <b>RM ${emM(-r.total)}</b>. It will be deducted from your next settlement, and any amount not recovered remains payable to NSS IT Solution Sdn Bhd.` : r.total > 0 ? 'Payment will be made to your registered bank account.' : 'There is no payment for this settlement period.' };
+  return { notes: out, owe: r.total < 0 ? 'owe' : r.total > 0 ? 'paid' : 'zero' };
 }
 function emBody(P, r) {
   const X = emNotes(P, r);
@@ -5085,26 +5110,26 @@ function emBody(P, r) {
   // every day of the period gets a row, also a day without sales (all '-')
   const rows = r.per.map((p, i) => `<tr><td style="${td};text-align:center">${i + 1}</td><td style="${td};text-align:center">${esc(p.date)}</td><td style="${td};text-align:center">${esc(p.co)}</td>`
     + cols.map((c, j) => `<td style="${td};text-align:right${j === K - 1 ? ';' + fin : ''}">${emM(j < K - 1 ? p.vals[j] : p.fin)}</td>`).join('') + '</tr>').join('');
-  const g = 'color:#667884';
+  const g = 'color:#667884', v = { TERMINAL: name, DATES: rng, COMPANY: r.co, AMOUNT: emM(Math.abs(r.total)) };
   return `<div style="${EM_F};font-size:11pt;color:#000">
 <p style="margin:0 0 1pt;font-size:9pt;font-weight:bold;color:#0E9FB8">DAILY SETTLEMENT STATEMENT</p>
 <p style="margin:0 0 1pt;font-size:17pt;font-weight:bold;color:#0F2B3D">${esc(name)}</p>
 <p style="margin:0 0 8pt;padding-bottom:6pt;font-size:10.5pt;${g};border-bottom:1.5px solid #0E9FB8">Daily Settlement Breakdown</p>
 <table style="border-collapse:collapse;margin:9pt 0 10pt;${EM_F};font-size:11pt"><tr><td style="${g};padding:0 10px 2pt 0">Bus Operator</td><td style="${g};padding:0 10px 2pt 0">:</td><td>${esc(r.co)}</td></tr>
 <tr><td style="${g};padding:0 10px 0 0">Settlement Date</td><td style="${g};padding:0 10px 0 0">:</td><td>${esc(rng)}</td></tr></table>
-<p style="margin:0 0 6pt">Dear Sir/Madam,</p>
-<p style="margin:0 0 11pt">Please find below the Daily Settlement for <b>${esc(name)}</b> for ${esc(rng)}.</p>${X.notes.map(t => `<p style="margin:0 0 11pt">${t}</p>`).join('')}
+${emPs(emT('greet'), v, '0 0 6pt')}
+${emPs(emT('intro'), v, '0 0 11pt')}${X.notes.map(t => `<p style="margin:0 0 11pt">${t}</p>`).join('')}
 <table style="border-collapse:collapse;width:${150 + 230 + K * 110}px"><tr>${['No.', 'Date', 'Company', ...cols.map(c => c.label)].map((h, j) => `<th style="${th};width:${j === 0 ? 40 : j < 3 ? 115 : 110}px">${esc(h)}</th>`).join('')}</tr>${rows}
 <tr><td colspan="${2 + K}" style="${td};${fin};text-align:right;font-weight:bold;color:#0F2B3D;font-size:11.5pt">FINAL AMOUNT (RM)</td><td style="${td};${fin};text-align:right">${emM(r.total)}</td></tr></table>
-<p style="margin:11pt 0 4pt">${X.owe}</p>
-<p style="margin:0">Kindly notify us of any discrepancy at <a href="mailto:finance.nssit@gohub.com.my" style="color:#0563C1">finance.nssit@gohub.com.my</a> within three (3) working days, after which this settlement will be considered final.</p></div>`;
+${emPs(emT(X.owe), v, '11pt 0 4pt')}
+${emPs(emT('close'), v, '0')}</div>`;
 }
 function emEmails(P) {
   const C = emCfg(), name = eName(P), rng = eDateRange(P);
   return eRecords(P).filter(r => r.to).map(r => {
     const key = `EMERGE:${P.term}:${eTag(P.days)}:${r.key}`; ML.edit[key] = emBody(P, r);
     const cc = mlRcpt([r.cc, C.cc].filter(Boolean).join('; ').replace(/,/g, ';')).filter((x, i, a) => !x.email || a.findIndex(y => (y.email || '').toLowerCase() === x.email.toLowerCase()) === i);
-    return { id: 'EMERGE', key, title: r.co, to: mlRcpt(String(r.to).replace(/,/g, ';')), cc, subject: `Daily Settlement for ${name} for the date of ${rng}`, text: '', sig: 'DEPT', att: [] };   // same signature as KTMB / ferry (Finance Department | Operation Team)
+    return { id: 'EMERGE', key, title: r.co, to: mlRcpt(String(r.to).replace(/,/g, ';')), cc, subject: emFill(emT('subj'), { TERMINAL: name, DATES: rng, COMPANY: r.co, AMOUNT: emM(Math.abs(r.total)) }).replace(/\s+/g, ' ').trim(), text: '', sig: 'DEPT', att: [] };   // same signature as KTMB / ferry (Finance Department | Operation Team)
   });
 }
 // Cc list on the page: names/emails as chips, × to remove, type to add (contacts autocomplete)
@@ -5115,6 +5140,7 @@ function emCcHtml() {
 (function () {
   if (typeof HTMLElement === 'undefined') return;
   document.addEventListener('click', async e => {
+    if (e.target.closest('[data-act="emtplreset"]')) { if (!confirm('Put back the original wording of the KT / MS settlement email?')) return; delete S.setE.tpl; await DB.set('setE', S.setE); renderE(); return; }
     const x = e.target.closest('[data-act="emccx"]');
     if (x) { const L = mlRcpt(emCfg().cc || ''); L.splice(+x.dataset.i, 1); emCfg().cc = mlRcStr(L); await mlSave(); renderE(); return; }
     const b = e.target.closest('[data-act="eoutlook"]'); if (!b) return;
@@ -9549,7 +9575,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.53';
+const SE_VER = 'v1.54';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
