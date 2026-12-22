@@ -7353,23 +7353,26 @@ DB.get('recon').then(v => { if (v) { RC.prof = v.prof || {}; RC.notes = v.notes 
 const rcSave = () => DB.set('recon', { prof: RC.prof, notes: RC.notes, open: RC.open });
 
 /* ---------- values ---------- */
-const rcKey = v => { if (v == null || v === '' || v instanceof Date) return ''; let s = String(v).trim().toUpperCase().replace(/\s+/g, ''); if (/^[-–]+$/.test(s)) return ''; if (/^\d+$/.test(s)) s = s.replace(/^0+(?=\d)/, ''); return s; };
+const rcKey = v => { if (v == null || v === '' || v instanceof Date) return ''; let s = String(v).trim().toUpperCase().replace(/\s+|^'+/g, ''); if (/^[-–]+$/.test(s)) return ''; if (/^\d+\.0+$/.test(s)) s = s.replace(/\..*/, ''); if (/^\d+$/.test(s)) s = s.replace(/^0+(?=\d)/, ''); return s; };
 function rcCents(v) {
-  if (typeof v === 'number') return isFinite(v) ? Math.round(v * 100) : null;
+  if (typeof v === 'number') return isFinite(v) ? Math.sign(v) * Math.round(+(Math.abs(v) * 100).toFixed(6)) : null;
   if (v == null || v instanceof Date) return null; let s = String(v).trim(); if (!s || /^[-–]+$/.test(s)) return null;
-  const neg = /^\(.*\)$/.test(s) || /-$/.test(s) || /^-/.test(s); s = s.replace(/^(RM|MYR)\s*/i, '').replace(/[(),\s]|-$|^-/g, '');
-  if (!/^\d+(\.\d+)?$/.test(s)) return null; return Math.round(+s * 100) * (neg ? -1 : 1);
+  // the sign may stand before or after RM: -RM5.00, RM -5.00, RM (5.00), (RM 5.00), 5.00-, 5.00 DR
+  s = s.replace(/^([-(]*)\s*(RM|MYR)\s*/i, '$1'); const neg = /^\(.*\)$/.test(s) || /-$|^-|\d\s*DR$/i.test(s); s = s.replace(/(\d)\s*[CD]R$/i, '$1').replace(/[(),\s]|-$|^-/g, '');
+  if (!/^\d+(\.\d+)?$/.test(s)) return null; return Math.round(+(+s * 100).toFixed(6)) * (neg ? -1 : 1);
 }
 const RC_MON = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
 // → 'yyyy-mm-dd' (Malaysia day) or ''
 function rcDay(v) {
+  const real = s => +s.slice(5, 7) >= 1 && +s.slice(5, 7) <= 12 && +s.slice(8, 10) >= 1 && +s.slice(8, 10) <= 31 ? s : '';
   const iso = d => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
   if (v instanceof Date) return isNaN(v) ? '' : iso(v);   // xlsx dates come as UTC wall-clock
   if (typeof v === 'number') return v > 20000 && v < 80000 ? iso(new Date(Math.round((v - 25569) * 864e5))) : '';
   const s = String(v || '').trim(); let m;
+  if (/^20\d\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6)}`;
   if ((m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?Z$/.exec(s))) return iso(new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4] + 8, +m[5])));   // UTC → MYT
-  if ((m = /^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/.exec(s))) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-  if ((m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/.exec(s))) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if ((m = /^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/.exec(s))) return real(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`);
+  if ((m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/.exec(s))) return real(`${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`);
   if ((m = /^(\d{1,2})[\s-\/]([A-Za-z]{3})[A-Za-z]*[\s-\/,]+(\d{2,4})\b/.exec(s)) && RC_MON[m[2].toUpperCase()]) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${String(RC_MON[m[2].toUpperCase()]).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   return '';
 }
@@ -7388,6 +7391,7 @@ const rcRM = c => (c < 0 ? '-' : '') + (Math.abs(c) / 100).toLocaleString('en-MY
 
 /* ---------- files → tables ---------- */
 // a table = the rows under a header row (≥ 3 labels, data under it); repeated headers, empty and TOTAL rows are skipped
+const RC_DMY = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2})\b/;
 function rcTables(g, file) {
   // a label has letters and is not an amount or a date ("506,864.53", "01/Dec/2026 MY (UTC+08:00)" in CSV are data)
   const isLab = x => typeof x === 'string' && /[A-Za-z]/.test(x) && rcCents(x) == null && !rcDay(x);
@@ -7405,16 +7409,20 @@ function rcTables(g, file) {
           if (t) grp = u ? t : ''; else if (!u) grp = '';
           head.push(u ? (t || grp ? `${t || grp} · ${u}` : u) : t || `Col ${c + 1}`); }
         r = h + 2; } }
-    const hs = head.join('|'), rows = [];
+    const hs = head.join('|'), rows = [], tot = [];
     for (; r < g.length; r++) { const row = g[r] || [], f = filled(row); if (!f) continue;
       const rs = row.map(x => String(x == null ? '' : x).replace(/\s+/g, ' ').trim()).join('|'); if (rs === hs) continue;
       if (lab(row) >= 3 && lab(row) >= f * 0.8 && f >= 3 && !rows.length) break;
       if (lab(row) >= 3 && lab(row) === f && rows.length) break;                                   // a new block with its own header
-      const first = row.find(x => x !== '' && x != null); if (typeof first === 'string' && /^(grand\s*)?total\b|^jumlah\b|^sum of\b/i.test(first.trim())) continue;
+      const first = row.find(x => x !== '' && x != null); if (typeof first === 'string' && /^(grand\s*)?total\b|^jumlah\b|^sum of\b/i.test(first.trim())) { tot.push({ v: row, r: r + 1, n: rows.length }); continue; }
       if (f < 2) continue;
-      if (rows.length && row.slice(0, 3).every(x => x === '' || x == null) && row.every(x => x === '' || x == null || typeof x === 'number')) continue; // unlabelled footer: only sums under the amount columns
+      if (rows.length && row.slice(0, 3).every(x => x === '' || x == null) && row.every(x => x === '' || x == null || typeof x === 'number')) { tot.push({ v: row, r: r + 1, n: rows.length }); continue; } // unlabelled footer: only sums under the amount columns
       rows.push({ v: row, r: r + 1 }); }
-    if (rows.length) out.push({ file, head, rows });
+    // a date column written month first (12/17/2026): seen when some value has a second part over 12 and none has a first part over 12
+    head.forEach((_, c) => { const L = rows.filter(x => typeof x.v[c] === 'string' && RC_DMY.test(x.v[c].trim())), P = L.map(x => RC_DMY.exec(x.v[c].trim())); if (P.length && P.some(p => +p[2] > 12) && !P.some(p => +p[1] > 12)) L.forEach((x, j) => { x.v[c] = x.v[c].trim().replace(RC_DMY, `${P[j][2]}/${P[j][1]}/${P[j][3]}`); }); });
+    // a total row without the word TOTAL: the last row, less than half filled, no date, and one of its amounts = everything above it
+    if (rows.length > 3) { const z = rows[rows.length - 1], up = rows.slice(0, -1); if (filled(z.v) * 2 < filled(up[up.length - 1].v) && !z.v.some(x => rcDay(x) && !(typeof x === 'number')) && z.v.some((x, c) => { const v = rcCents(x); return v && v === up.reduce((t, q) => t + (rcCents(q.v[c]) || 0), 0); })) { rows.pop(); tot.push({ v: z.v, r: z.r, n: rows.length }); } }
+    if (rows.length) out.push({ file, head, rows, tot });
     i = Math.max(r, h + 1);
   }
   return out;
@@ -7498,11 +7506,22 @@ async function rcPdf(buf, name) {
   if (out.length) Object.assign(out[0], { pdfOk: chk, pdfBad: bad });
   return out;
 }
+// rows hidden by a filter: a SUBTOTAL in the total row adds the visible rows only
+// shortcut: files over 30 MB are not looked at (their filtered total is reported as not agreeing), read it in cuXlsxFast when such a file comes
+async function rcHidden(buf, T) {
+  if (buf.byteLength > 3e7 || !T.some(t => t.tot.length)) return T;
+  try { const z = await JSZip.loadAsync(buf), tx = async p => { const e = z.file(p); return e ? e.async('string') : ''; }, at = (a, k) => (new RegExp('\\b' + k + '="([^"]*)"').exec(a) || [])[1] || '', plain = q => q.replace(/&amp;/g, '&').replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), paths = {};
+    ((await tx('xl/_rels/workbook.xml.rels')).match(/<Relationship\b[^>]*/g) || []).forEach(x => { paths[at(x, 'Id')] = at(x, 'Target').replace(/^\/?(xl\/)?/, 'xl/'); });
+    for (const sh of (await tx('xl/workbook.xml')).match(/<sheet\b[^>]*/g) || []) { const nm = plain(at(sh, 'name')), L = T.filter(t => t.tot.length && String(t.sheet) === nm); if (!L.length) continue;
+      const x = await tx(paths[at(sh, 'r:id')]); if (!x.includes('SUBTOTAL(')) continue; const hid = new Set([...x.matchAll(/<row\b[^>]*>/g)].filter(m => /\bhidden="(1|true)"/.test(m[0])).map(m => +(/\br="(\d+)"/.exec(m[0]) || [])[1])); if (hid.size) L.forEach(t => { t.hid = hid; }); }
+  } catch (e) { console.warn('hidden rows not read', e); }
+  return T;
+}
 async function rcRead(f) {
   const n = f.name, buf = await f.arrayBuffer();
   if (/\.zip$/i.test(n)) { const z = await JSZip.loadAsync(buf), L = []; for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.|~\$)/.test(p) || !/\.(xlsx|xlsm|csv|txt|pdf)$/i.test(p)) continue; const b = await e.async('arraybuffer'); L.push(...await rcRead({ name: p.split('/').pop(), arrayBuffer: async () => b })); } return L; }
   if (/\.(csv|txt|tsv)$/i.test(n)) return rcTables(parseCsv(new TextDecoder().decode(buf).replace(/^﻿/, '')).g, n).map((t, i) => ({ ...t, sheet: i + 1 }));
-  if (/\.(xlsx|xlsm)$/i.test(n)) return (await cuXlsxFast(buf, null, true)).flatMap((t, i) => rcTables(t.g, n).map(x => ({ ...x, sheet: t.name || i + 1 })));
+  if (/\.(xlsx|xlsm)$/i.test(n)) return rcHidden(buf, (await cuXlsxFast(buf, null, true)).flatMap((t, i) => rcTables(t.g, n).map(x => ({ ...x, sheet: t.name || i + 1 }))));
   if (/\.pdf$/i.test(n)) return rcPdf(buf, n);
   throw new Error('Only xlsx, csv, pdf or zip');
 }
@@ -7756,6 +7775,10 @@ function rcMatch(a, b, m) {
   // a repeating reference with a time (card / plate): the closest times pair first, whatever the row order (TQMS 07:24:09 and 07:24:53, TimeTec 07:24:53 → the 07:24:53 row)
   if (tol) { const C = []; A.forEach(x => { if (!x.k || x.u || x.s == null) return; (idx.get(x.k) || []).forEach(y => { if (!y.u && y.s != null && Math.abs(y.s - x.s) <= tol) C.push([Math.abs(y.s - x.s), x, y]); }); });
     C.sort((p, q) => p[0] - q[0]).forEach(([, x, y]) => { if (!x.u && !y.u) pairUp(x, y, 1); }); }
+  // a repeating reference without a time: the row of the same amount first (same day, then any day), then rows that add up; only what is left is an amount difference
+  if (!tol) { [1, 0].forEach(sd => A.forEach(x => { if (!x.k || x.u) return; const y = (idx.get(x.k) || []).find(z => !z.u && z.c === x.c && (!sd || z.d === x.d)); if (y) pairUp(x, y, 1); }));
+    if (m.group !== false) { const by = L => { const o = new Map(); L.forEach(x => { if (x.u || !x.ref) return; const g = o.get(x.ref); g ? g.push(x) : o.set(x.ref, [x]); }); return o; }, GB1 = by(B), s = L => L.reduce((t, x) => t + x.sc, 0);
+      by(A).forEach((LA, ref) => { const LB = GB1.get(ref); if (LB && LA.length + LB.length > 2 && s(LA) === s(LB)) { [...LA, ...LB].forEach(x => x.u = 4); grp.push({ ref, A: LA, B: LB }); } }); } }
   A.forEach(x => { if (!x.k || x.u) return; const L = idx.get(x.k); const y = L && near(x, L); if (y) pairUp(x, y, 1); });
   // 1b same reference left once on each side (or within the amount tolerance) — a different amount is an amount difference, not KURANG + LEBIH
   { const byRef = L => { const o = new Map(); L.forEach(x => { if (x.u || !x.ref) return; const g = o.get(x.ref); g ? g.push(x) : o.set(x.ref, [x]); }); return o; }, RA = byRef(A), RB = byRef(B);
@@ -7851,7 +7874,8 @@ function rcLump(a, b, A, B, m) {
 const rcForce = () => ['A', 'B'].map(s => RC[s].force ? `#${s}:${RC[s].force.amt}` : '').join('');
 // after a setting changes: the new result in a toast, so the user sees the report changed (the result card is far above the settings)
 function rcSaid() { const R = RC.res; if (!R) return; const c = L => R.lump ? 0 : L.reduce((t, x) => t + x.c, 0); toast(`Compared again on ${RC.m.keyA || '—'} = ${RC.m.keyB || '—'}: SHORT ${R.kur.length.toLocaleString()} (RM ${rcRM(c(R.kur))}) · EXTRA ${R.leb.length.toLocaleString()} (RM ${rcRM(c(R.leb))})${rcEvidence(R, RC.m).insuff ? ' · ✗ INSUFFICIENT EVIDENCE' : ''} — Report and Excel use this`); }
-function rcRun() {
+function rcRun() { rcRun0(); if (RC.res && !RC.res.lump) rcWhere(RC.res); }
+function rcRun0() {
   const a = rcSide('A'), b = rcSide('B'); RC.res = null; if (!a.T.length || !b.T.length) return;
   let auto = null; const sig = rcSig(a, b) + rcForce(); if (!RC.m || RC.m.sig !== sig) { const saved = RC.prof[sig]; auto = rcAutoAll(a, b); RC.m = { ...(saved ? { ...auto, ...saved, hits: undefined } : auto), sig }; if (!saved) auto = null;
     ['A', 'B'].forEach(s => { const f = RC[s].force; if (!f || saved) return; RC.m['amt' + s] = f.amt; RC.m['date' + s] = f.date; RC.m['key' + s] = ''; (RC.m.lays || []).forEach(l => { if (l.side === s) { l.amt = f.amt; l.date = f.date; l.key = ''; } }); }); if (saved) { RC.A.name = RC.A.name || saved.nameA; RC.B.name = RC.B.name || saved.nameB; RC.A.flt = RC.A.flt || saved.fltA || ''; RC.B.flt = RC.B.flt || saved.fltB || ''; } }
@@ -7905,6 +7929,37 @@ function rcEvidence(R, m) {
     ctl[sd] = { read: [n, c], tables: [tn, tc], left, compared: [ln, lc], by: q, rest: RC[sd].flt ? 0 : fn }; });
   return { st, pairs, conf, insuff, ctl, msg: insuff ? `INSUFFICIENT EVIDENCE — MANUAL INVESTIGATION REQUIRED: only ${conf.toLocaleString()} of ${small.toLocaleString()} rows match on ${m.keyA || '—'} = ${m.keyB || '—'}. Check the reference columns (How to match) before using these numbers.` : '' };
 }
+// an open reference that does stand somewhere in the other side's files (a day not compared, a sheet not used, another column) is not missing: say where
+function rcWhere(R) {
+  [['A', R.kur, 'B'], ['B', R.leb, 'A']].forEach(([, L, o]) => { const want = new Map(); L.forEach(x => { if (x.ref.length >= 6 && /\d/.test(x.ref) && /^(Not in|On|After|Before) /.test(x.why || '')) { const q = want.get(x.ref); q ? q.push(x) : want.set(x.ref, [x]); } }); if (!want.size) return;
+    const names = new Set(RC[o].files.flatMap(f => f.tables.map(t => t.file))), T = new Set([...RC[o].files, ...RC.pool].flatMap(f => f.tables).filter(t => names.has(t.file))), nm = RC[o].name || o;
+    T.forEach(t => { const id = t.head.indexOf(rcLayOf(t, o, RC.m).date); t.rows.forEach(r => want.size && r.v.forEach(v => { if (v == null || v instanceof Date || (typeof v === 'number' ? v < 1e5 : v.length < 6 || !/\d/.test(v))) return;
+      const s = String(v), hit = k => { const q = want.get(k); if (!q) return; want.delete(k); const d = id >= 0 ? rcDay(r.v[id]) : ''; q.forEach(x => { x.why = `In ${nm}'s file but not in the rows compared${d ? ` (${rcDmy(d)})` : ''} — ${t.file} · ${t.sheet} · row ${r.r}`; }); };
+      hit(rcKey(v)); if (/[^A-Za-z0-9]/.test(s)) s.toUpperCase().split(/[^A-Z0-9]+/).forEach(w => { if (w.length >= 6) hit(w.replace(/^0+(?=\d+$)/, '')); }); })); }); });
+}
+// what must be looked at before the numbers are relied on; empty = every check passed
+function rcTrust(R, m) { const k = RC.A.name + '|' + RC.B.name; if (!R.trust || R.trust.k !== k) R.trust = { k, L: rcTrust0(R, m) }; return R.trust.L; }
+function rcTrust0(R, m) {
+  const E = rcEvidence(R, m), Bg = rcBridge(R), out = [], add = (t, k) => out.push({ t, k }), n = x => x.toLocaleString(), nm = { A: RC.A.name || 'A', B: RC.B.name || 'B' };
+  if (E.insuff) add(E.msg); if (Bg.rest) add(`RM ${rcRM(Bg.rest)} of the difference is not explained`);
+  if (R.per && R.per.mode === 'none') add(`${nm.A} (${rcDmy(R.per.a0)}–${rcDmy(R.per.a1)}) and ${nm.B} (${rcDmy(R.per.b0)}–${rcDmy(R.per.b1)}) have no day in common — wrong file, or dates written month first`);
+  ['A', 'B'].forEach(sd => { const c = E.ctl[sd], o = nm[sd === 'A' ? 'B' : 'A'], C = m.cat && m.cat[sd], q = R.per && R.per.cat && R.per.cat[sd]; let am = [0, ''], dt = [0, ''], rf = [0, ''];
+    if (c.rest) add(`${nm[sd]}: ${n(c.rest)} rows not accounted for`);
+    if (C && q && q[0]) add(`${nm[sd]}: ${n(q[0])} rows, RM ${rcRM(q[1])}, with ${C.col} ${C.vals.join(' / ')} left out because none is in ${o}. If ${o} should have them, they are missing`, 'cat');
+    RC[sd].files.flatMap(f => f.tables).filter(t => t.autoOff && t.off).forEach(t => { const ia = t.head.indexOf(rcLayOf(t, sd, m).amt); add(`${nm[sd]}: sheet ${t.file} · ${t.sheet} (${n(t.rows.length)} rows${ia >= 0 ? `, RM ${rcRM(t.rows.reduce((x, r) => x + (rcCents(r.v[ia]) || 0), 0))}` : ''}) not used: almost nothing in it is in ${o}`); });
+    rcSide(sd).T.filter(t => rcUses(t, sd, m)).forEach(t => { const L = rcLayOf(t, sd, m), ia = t.head.indexOf(L.amt), id = t.head.indexOf(L.date), ik = t.head.indexOf(L.key), at = r => `${t.file} row ${r.r}`, hit = (z, r, v) => { if (!z[0]++) z[1] = `“${String(v).slice(0, 24)}”, ${at(r)}`; };
+      t.rows.forEach(r => { const a = r.v[ia], d = r.v[id], k = r.v[ik]; if (ia >= 0 && a != null && String(a).trim() && !/^[-–\s]+$/.test(String(a)) && rcCents(a) == null) hit(am, r, a);
+        if (id >= 0 && !rcDay(d) && rcCents(a)) hit(dt, r, d == null ? '' : d); if (ik >= 0 && (typeof k === 'number' ? k >= 1e15 : /^\d(\.\d+)?E\+?\d+$/i.test(String(k == null ? '' : k).trim()))) hit(rf, r, k); });
+      if (t.pdfBad && t.pdfBad.length) add(`${t.file}: ${t.pdfBad.length} total line(s) printed in the PDF do not agree with the rows (${t.pdfBad[0].slice(0, 60)})`);
+      // a total written in the listing = the rows above it, from the top or from an earlier total
+      if (ia >= 0) { const cum = [0]; t.rows.forEach((r, i) => cum.push(cum[i] + (rcCents(r.v[ia]) || 0))); const from = [0], miss = [];
+        (t.tot || []).forEach(z => { const v = rcCents(z.v[ia]); if (v == null || !z.n) return; if (!from.some(b => cum[z.n] - cum[b] === v) && !(t.hid && t.rows.slice(0, z.n).reduce((x, q) => x + (t.hid.has(q.r) ? 0 : rcCents(q.v[ia]) || 0), 0) === v)) miss.push([z, v]); if (!from.includes(z.n)) from.push(z.n); });
+        if (miss.length) { const [z, v] = miss[miss.length - 1]; add(`${t.file} · ${t.sheet}: the total in row ${z.r} is RM ${rcRM(v)} but the rows add up to RM ${rcRM(cum[z.n])}. ${v > cum[z.n] ? 'Rows are missing or were changed' : 'The file holds more rows than its total covers'}`); } } });
+    if (am[0]) add(`${nm[sd]}: ${n(am[0])} rows with an amount that cannot be read, counted as RM 0.00 (${am[1]})`); if (dt[0]) add(`${nm[sd]}: ${n(dt[0])} rows without a readable date (${dt[1]})`);
+    if (rf[0]) add(`${nm[sd]}: ${n(rf[0])} references cut short by Excel, like 7.0E+11 or over 15 digits (${rf[1]}). Export the file again with the reference as text`); });
+  const pot = E.pairs.filter(p => p.st === 'POTENTIAL_MATCH'); if (pot.length) add(`${n(pot.length)} pairs, RM ${rcRM(pot.reduce((t, p) => t + p.x.c, 0))}, matched without the same reference (date + amount, or reference almost the same) are potential matches only: review them`);
+  return out;
+}
 const RC_STATUS = ['MATCHED_EXACT', 'MATCHED_AGGREGATED', 'AMOUNT_VARIANCE', 'DATE_VARIANCE', 'POTENTIAL_MATCH', 'REVERSAL_NET_ZERO', 'DUPLICATE', 'MISSING_IN_SOURCE', 'UNMATCHED'];
 function rcWhyTable(R) { const o = {}; [['A', R.kur], ['B', R.leb]].forEach(([sd, L]) => L.forEach(x => { const k = sd + '\u0000' + String(x.why || '').replace(/ \(\d\d\/\d\d\/\d{4}\)/, '').replace(/ — .*$/, ''); const q = o[k] = o[k] || [0, 0]; q[0]++; q[1] += x.c; })); return Object.entries(o).map(([k, q]) => { const [sd, w] = k.split('\u0000'); return { sd, w, n: q[0], c: q[1] }; }).sort((p, q) => Math.abs(q.c) - Math.abs(p.c)); }
 function rcAging(R) { const B0 = [['0–1 day', 0, 1], ['2–7 days', 2, 7], ['8–30 days', 8, 30], ['31–90 days', 31, 90], ['> 90 days', 91, 1e9], ['no date', -1, -1]]; return B0.map(([l, lo, hi]) => { const L = R.kur.concat(R.leb).filter(x => lo < 0 ? x.age == null : x.age != null && x.age >= lo && x.age <= hi); return { l, n: L.length, c: L.reduce((t, x) => t + x.c, 0) }; }).filter(b => b.n); }
@@ -7942,6 +7997,7 @@ function rcReportHtml() {
   <h2>1. Reconciliation statement</h2><table><tr><td class="b">Total ${nA}</td>${tr(Bg.tA, 'b')}</tr>${Bg.lines.map(([l, c]) => `<tr><td>${esc(l)}</td>${tr(c)}</tr>`).join('')}
   ${Bg.rest ? `<tr><td class="bad">Not explained</td>${tr(Bg.rest, 'bad')}</tr>` : ''}<tr><td class="b">Total ${nB}</td>${tr(Bg.tB, 'b')}</tr></table>
   <p class="${ok && !rcEvidence(R, RC.m).insuff ? 'ok' : 'bad'} b">${rcEvidence(R, RC.m).insuff ? esc(rcEvidence(R, RC.m).msg) : ok ? '✓ Every sen of the difference is explained by the items listed in this report.' : '✗ Part of the difference is not explained — check the settings and the lists.'}</p>
+  ${(L => L.length ? `<p class="bad b">Check before relying on this (${L.length})</p><ul class="bad">${L.map(x => `<li>${esc(x.t)}</li>`).join('')}</ul>` : '<p class="ok">✓ All checks passed: rows accounted for, totals written in the files agree, amounts, dates and references readable.</p>')(rcTrust(R, m))}
   <h2>2. Why — open items by reason</h2><table><tr><th>Side</th><th>Reason</th><th class="r">Items</th><th class="r">RM</th></tr>${W.map(w => row([`<td>${w.sd === 'A' ? 'SHORT · ' + nA : 'EXTRA · ' + nB}</td>`, `<td>${esc(w.w)}</td>`, `<td class="r">${w.n}</td>`, tr(w.c)])).join('') || '<tr><td colspan="4">None</td></tr>'}</table>
   ${G.length ? `<h2>3. Age of open items</h2><table><tr><th>Age</th><th class="r">Items</th><th class="r">RM</th></tr>${G.map(g => row([`<td>${g.l}</td>`, `<td class="r">${g.n}</td>`, tr(g.c)])).join('')}</table>` : ''}
   <h2>4. Daily tally</h2><table><tr><th>Date</th><th class="r">${nA} txn</th><th class="r">${nA} RM</th><th class="r">${nB} txn</th><th class="r">${nB} RM</th><th class="r">Difference</th><th class="r">Short</th><th class="r">Extra</th><th>Status</th></tr>
@@ -7994,7 +8050,8 @@ async function rcExcel() {
       Bg.lines.filter(([l]) => !/^(SHORT|EXTRA) — /.test(l)).forEach(([l, c]) => st('   ' + l, c / 100)); }
     if (Bg.rest) st('   NOT EXPLAINED', Bg.rest / 100, true, BADC);
     st(`Total ${nB} (${R.B.length.toLocaleString()} rows)`, Bg.tB / 100, true);
-    { const badDays = R.lump ? R.days.filter(o => o.ac !== o.bc).length : 0, ok = !Bg.rest && !badDays && !E.insuff, r = line(E.insuff ? '✗ ' + E.msg : badDays ? `✗ DIFFERENCE on ${badDays} day(s) — see BY DAY` : ok ? (Bg.tA === Bg.tB ? '✓ TALLY — both sides agree to the sen' : '✓ Every sen of the difference is explained below') : '✗ Part of the difference is NOT explained — check the open items', { font: { bold: true, color: { argb: ok ? OKC : BADC } } }); r.getCell(1).fill = fill(ok ? 'FFE8F5EE' : 'FFFDECEA'); }
+    { const badDays = R.lump ? R.days.filter(o => o.ac !== o.bc).length : 0, ok = !Bg.rest && !badDays && !E.insuff, r = line(E.insuff ? '✗ ' + E.msg : badDays ? `✗ DIFFERENCE on ${badDays} day(s) — see BY DAY` : ok ? (Bg.tA === Bg.tB && !R.kur.length && !R.leb.length && !R.amt.length && !rcTrust(R, m).length ? '✓ TALLY — both sides agree to the sen' : '✓ Every sen of the difference is explained below') : '✗ Part of the difference is NOT explained — check the open items', { font: { bold: true, color: { argb: ok ? OKC : BADC } } }); r.getCell(1).fill = fill(ok ? 'FFE8F5EE' : 'FFFDECEA'); }
+    { const TR = rcTrust(R, m); if (!TR.length) line('✓ All checks passed: rows accounted for, totals written in the files agree, amounts, dates and references readable', { font: { size: 10, color: { argb: OKC } } }); else { line(`Check before relying on this (${TR.length})`, { font: { bold: true, color: { argb: BADC } } }); TR.forEach(x => line('• ' + x.t, { font: { size: 10, color: { argb: BADC } } }, x.t.length > 150 ? 30 : 16)); } }
     ws.addRow([]);
     // by day
     sec('2 · BY DAY'); { const r1 = ws.addRow(cols.map(c => c[0])), r2 = ws.addRow(cols.map(c => c[1])); head(r1); head(r2); r1.height = 30; r2.height = 18; r2.font = { size: 9 };
@@ -8105,12 +8162,13 @@ EXT.render.R = function renderR() {
     const sum = L => L.reduce((x, y) => x + y.c, 0), sp = L => L.reduce((x, [p, q]) => x + q.c - p.c, 0), Bg = rcBridge(R), W = rcWhyTable(R), G = rcAging(R), E = rcEvidence(R, m), pot = E.pairs.filter(p => p.st === 'POTENTIAL_MATCH');
     const ds = R.days.map(o => o.d).filter(d => d !== '—'), per = ds.length ? `${rcDmy(ds[0])} – ${rcDmy(ds[ds.length - 1])}` : 'all rows', setA = R.A.filter(x => x.u).length;
     const clean = !R.kur.length && !R.leb.length && !R.amt.length && !Bg.rest && (!R.lump || R.days.every(o => o.ac === o.bc));   // day totals: TALLY only when every day agrees
+    const TR = rcTrust(R, m);
     // 1 · the answer
     h += `<section class="card"><h3>Result · ${per}${R.per && R.per.mode === 'common' && (R.per.out.A.pre[0] + R.per.out.A.post[0] + R.per.out.B.pre[0] + R.per.out.B.post[0]) ? ' <span class="pill">days both sides cover</span>' : ''}</h3>
-    <p style="font-size:1.15em;margin:6px 0"><b class="${clean ? 'ok' : 'bad'}">${clean ? '✓ TALLY' : '✗ DIFFERENCE'}</b> — ${nA} RM ${rcRM(Bg.tA)} (${R.A.length.toLocaleString()}) · ${nB} RM ${rcRM(Bg.tB)} (${R.B.length.toLocaleString()}) · difference RM ${rcRM(Bg.tB - Bg.tA)}</p>
+    <p style="font-size:1.15em;margin:6px 0"><b class="${clean && !TR.length ? 'ok' : 'bad'}">${clean ? (TR.length ? '! TALLY, NOT CONFIRMED' : '✓ TALLY') : '✗ DIFFERENCE'}</b> — ${nA} RM ${rcRM(Bg.tA)} (${R.A.length.toLocaleString()}) · ${nB} RM ${rcRM(Bg.tB)} (${R.B.length.toLocaleString()}) · difference RM ${rcRM(Bg.tB - Bg.tA)}</p>
     <p>${R.lump ? `Day totals compared (no shared reference) — ${nB} dates moved ${R.lump.off > 0 ? '−' + R.lump.off : R.lump.off < 0 ? '+' + -R.lump.off : '0'} day to the sales day.` : `${setA.toLocaleString()} of ${R.A.length.toLocaleString()} ${nA} rows found in ${nB}.`} ${R.kur.length ? `<b class="bad">SHORT ${R.kur.length}</b> (RM ${rcRM(sum(R.kur))}) in ${nA} not in ${nB}.` : ''} ${R.leb.length ? `<b class="bad">EXTRA ${R.leb.length}</b> (RM ${rcRM(sum(R.leb))}) in ${nB} not in ${nA}.` : ''} ${R.amt.length ? `<b class="bad">${R.amt.length} amount differs</b> (RM ${rcRM(sp(R.amt))}).` : ''} ${R.tolL.length ? `${R.tolL.length} fee / rounding (RM ${rcRM(sp(R.tolL))}).` : ''}</p>
     ${rcOutText(R) ? `<p class="muted" style="white-space:normal;line-height:1.45"><b>Not compared:</b> ${esc(rcOutText(R))}.</p>` : ''}
-    ${R.lump ? '' : `<p class="muted" style="white-space:normal">Control: ${['A', 'B'].map(sd => { const c = E.ctl[sd]; return `<b>${sd === 'A' ? nA : nB}</b> ${c.read[0].toLocaleString()} read${c.left.map(([l, k]) => ` − ${k.toLocaleString()} ${esc(l.replace(/ \(.*$/, ''))}`).join('')} = ${c.compared[0].toLocaleString()} compared ${c.rest ? `<b class="bad">✗ ${c.rest.toLocaleString()} not accounted for</b>` : '<span class="ok">✓</span>'}`; }).join(' · ')}</p>`}${E.insuff ? `<p class="banner bad"><b>${esc(E.msg)}</b></p>` : ''}${pot.length ? `<p class="muted">${pot.length.toLocaleString()} pair(s) matched without a reference (date + amount / reference almost the same) are <b>potential matches only</b> — review them before relying on them.</p>` : ''}
+    ${R.lump ? '' : `<p class="muted" style="white-space:normal">Control: ${['A', 'B'].map(sd => { const c = E.ctl[sd]; return `<b>${sd === 'A' ? nA : nB}</b> ${c.read[0].toLocaleString()} read${c.left.map(([l, k]) => ` − ${k.toLocaleString()} ${esc(l.replace(/ \(.*$/, ''))}`).join('')} = ${c.compared[0].toLocaleString()} compared ${c.rest ? `<b class="bad">✗ ${c.rest.toLocaleString()} not accounted for</b>` : '<span class="ok">✓</span>'}`; }).join(' · ')}</p>`}${TR.length ? `<div class="banner bad" style="white-space:normal"><b>Check before relying on this (${TR.length})</b><ul style="margin:4px 0 0;padding-left:18px">${TR.map(x => `<li>${esc(x.t)}.${x.k === 'cat' ? ' <button class="btn sm" data-act="rccat">Count them as missing</button>' : ''}</li>`).join('')}</ul></div>` : '<p class="ok"><b>✓ All checks passed</b>: every row accounted for, totals written in the files agree, all amounts, dates and references readable, nothing left out unseen.</p>'}
     <div class="actions"><button class="btn pri" data-act="rcrep">🖨 Report (print / PDF)</button><button class="btn" data-act="rcxl">⬇ Excel</button><button class="btn" data-act="rcrepf">⬇ Report file</button>${R.kur.length + R.leb.length ? `<button class="btn" data-act="rcbf" title="Keep the open items; the next recon of this layout tries them again">↪ Carry ${R.kur.length + R.leb.length} open forward</button>` : ''}${(RC.open[m.sig] || []).length ? `<button class="btn sm" data-act="rcbfclr">Forget ${(RC.open[m.sig] || []).length} saved open items</button>` : ''}</div>
     <div class="row" style="align-items:flex-start;gap:12px;flex-wrap:wrap;margin-top:8px"><div style="flex:1;min-width:300px"><h4>Reconciliation statement</h4><table class="t dense"><tr><td><b>Total ${nA}</b></td><td class="r"><b>${rcRM(Bg.tA)}</b></td></tr>${Bg.lines.map(([l, c]) => `<tr><td>${esc(l)}</td><td class="r">${rcRM(c)}</td></tr>`).join('')}${Bg.rest ? `<tr><td class="bad">Not explained</td><td class="r bad">${rcRM(Bg.rest)}</td></tr>` : ''}<tr><td><b>Total ${nB}</b></td><td class="r"><b>${rcRM(Bg.tB)}</b></td></tr></table><p class="hint">${R.lump && R.days.some(o => o.ac !== o.bc) ? `✗ ${R.days.filter(o => o.ac !== o.bc).length} day(s) differ — see Day by day` : E.insuff ? '✗ INSUFFICIENT EVIDENCE — manual investigation required' : Bg.rest ? '✗ part of the difference is not explained' : '✓ every sen of the difference is explained'}</p></div>
       ${W.length ? `<div style="flex:1;min-width:300px"><h4>Why</h4><table class="t dense"><tr><th>Reason</th><th class="r">Items</th><th class="r">RM</th></tr>${W.map(w => `<tr><td><small class="muted">${w.sd === 'A' ? 'SHORT' : 'EXTRA'}</small> ${esc(w.w)}</td><td class="r">${w.n}</td><td class="r">${rcRM(w.c)}</td></tr>`).join('')}</table>${G.length ? `<h4>Age</h4><table class="t dense">${G.map(g => `<tr><td>${g.l}</td><td class="r">${g.n}</td><td class="r">${rcRM(g.c)}</td></tr>`).join('')}</table>` : ''}</div>` : ''}</div>`;
@@ -8182,6 +8240,7 @@ EXT.render.R = function renderR() {
     if (a === 'rcclr') { RC[t.dataset.s].files = []; RC[t.dataset.s].name = ''; RC[t.dataset.s].flt = ''; RC.m = null; rcRun(); renderAll(); }
     else if (a === 'rcdel') { RC[t.dataset.s].files.splice(+t.dataset.i, 1); if (!RC[t.dataset.s].files.length) RC[t.dataset.s].name = ''; RC.m = null; rcRun(); renderAll(); }
     else if (a === 'rcview') { RC.view = t.dataset.v; renderAll(); }
+    else if (a === 'rccat') { RC.m.cat = false; rcRun(); renderAll(); rcSaid(); }
     else if (a === 'rcauto') { if (RC.m) delete RC.prof[RC.m.sig]; rcSave(); RC.m = null; rcRun(); renderAll(); }
     else if (a === 'rcprofdel') { delete RC.prof[t.dataset.k]; rcSave(); if (RC.m && RC.m.sig === t.dataset.k) { RC.m = null; rcRun(); } toast('Saved layout deleted — the engine chose again'); renderAll(); }
     else if (a === 'rcxl') busy('Making Excel…', rcExcel);
@@ -9591,7 +9650,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.56';
+const SE_VER = 'v1.57';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
