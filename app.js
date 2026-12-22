@@ -5999,7 +5999,12 @@ async function mlPreflight(list) {
 }
 async function mlOpen(list) {
   if (mlEditFresh(list)) toast('An old edited wording (other dates / files) was dropped — the email uses the new wording', 'warn');
-  const P = list.map(e => ({ e, p: mlProblems(e).filter(x => !/^No email address for/.test(x)) })), badE = P.filter(x => x.p.length);
+  let P = list.map(e => ({ e, p: mlProblems(e).filter(x => !/^No email address for/.test(x)) }));
+  // only a file missing (e.g. Debit Advice not out yet) and the email still carries files → you may make it anyway
+  const soft = P.filter(x => x.p.length && x.e.att && x.e.att.length && x.p.every(t => /^Missing attachment: /.test(t)));
+  if (soft.length && confirm(`${soft.length} email${soft.length > 1 ? 's are' : ' is'} missing a file:\n\n` + soft.slice(0, 8).map(x => `• ${x.e.title || x.e.subject}\n   – ${x.p.join('\n   – ')}`).join('\n') + `\n\nMake ${soft.length > 1 ? 'them' : 'it'} anyway without that file? (OK = make it, Cancel = stop)`)) P = P.map(x => soft.includes(x) ? { e: x.e, p: [] } : x);
+  else if (soft.length) return;
+  const badE = P.filter(x => x.p.length);
   if (badE.length) {
     const ok = P.filter(x => !x.p.length).map(x => x.e);
     const msg = `${badE.length} email${badE.length > 1 ? "s are" : " is"} NOT safe to send and will not be made:\n\n` + badE.slice(0, 8).map(x => `• ${x.e.title || x.e.subject}\n   – ${x.p.join('\n   – ')}`).join('\n') + (badE.length > 8 ? `\n… and ${badE.length - 8} more` : '');
@@ -9575,7 +9580,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.54';
+const SE_VER = 'v1.55';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
