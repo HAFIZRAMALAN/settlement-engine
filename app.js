@@ -3038,9 +3038,11 @@ async function handleFiles(list) {
   // a .zip (e.g. KLIA 15122026.zip with every day's reports) → the spreadsheets inside are read like dropped files
   S.left = [];
   if (files.some(f => /\.zip$/i.test(f.name)) && typeof JSZip !== 'undefined') {
-    const out = []; for (const f of files) { if (!/\.zip$/i.test(f.name)) { out.push(f); continue; }
-      try { const z = await JSZip.loadAsync(await f.arrayBuffer()); for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.)/.test(p) ) continue; if (!/\.(xlsx|xlsm|xls|csv)$/i.test(p) && !((S.tab === 'V' || S.tab === 'J') && /REVENUE.?SHARING.*\.pdf$/i.test(p))) { if (!/Thumbs\.db$|~\$/i.test(p)) S.left.push(p.split('/').pop()); continue; } out.push(new File([await e.async('blob')], p.split('/').pop())); } }
-      catch (e) { out.push(f); } }
+    // a zip inside a zip is opened too, up to 3 deep
+    const out = [], unzip = async (f, dep) => { const z = await JSZip.loadAsync(await f.arrayBuffer()); for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.)/.test(p)) continue; const n = p.split('/').pop();
+      if (/\.zip$/i.test(p) && dep < 3) { try { await unzip(new File([await e.async('blob')], n), dep + 1); } catch (x) { S.left.push(n); } continue; }
+      if (!/\.(xlsx|xlsm|xls|csv)$/i.test(p) && !((S.tab === 'V' || S.tab === 'J') && /REVENUE.?SHARING.*\.pdf$/i.test(p))) { if (!/Thumbs\.db$|~\$/i.test(p)) S.left.push(n); continue; } out.push(new File([await e.async('blob')], n)); } };
+    for (const f of files) { if (!/\.zip$/i.test(f.name)) { out.push(f); continue; } try { await unzip(f, 1); } catch (e) { out.push(f); } }
     files = out; if (!files.length) { toast('No spreadsheet inside the zip', 'bad'); return; }
   }
   await busy('Reading files…', async () => {
@@ -9687,7 +9689,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.58';
+const SE_VER = 'v1.59';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
@@ -10034,7 +10036,7 @@ document.addEventListener('change', async e => {
 
 
 /* ===== ext: zzguide.js ===== */
-/* ====================== GUIDE — why a file was refused · ready bar · search in tables · doc no check · missing files ======================
+/* ====================== GUIDE — why a file was refused · ready bar · doc no check · missing files ======================
    Display only: nothing here changes an amount, a rule or an output file. */
 // real reason a file was not read → {why, fix, rec (Reconcile can read it), mail (belongs to an email)}
 async function gdWhy(file, note) {
@@ -10107,7 +10109,7 @@ function gdHit(q, hay) { const w = q.toLowerCase().split(/\s+/).filter(Boolean),
   const NEXT = { A: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], B: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], C: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], K: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], V: ['Import JV', '[data-v="J"]'], J: ['Emails', '[data-v="Q"]'] };
   let P = [], pi = -1, main = null, io = null;
   function drawBar() {
-    if (io) io.disconnect(); bar.hidden = true; main = null; pi = -1;
+    if (io) io.disconnect(); bar.hidden = true; bar.className = ''; main = null; pi = -1;
     if (!NEXT[S.tab]) return;
     main = [...panelEl.querySelectorAll('button.btn.pri')].find(b => !b.classList.contains('sm') && b.textContent.trim()); if (!main) return;
     P = [...panelEl.querySelectorAll('ul.checks li.bad, .stat.bad, .pvtot .bad, .pvl td.miss')]; const W = panelEl.querySelectorAll('ul.checks li.warn, .pill.warnp'), nx = NEXT[S.tab];
@@ -10119,20 +10121,6 @@ function gdHit(q, hay) { const w = q.toLowerCase().split(/\s+/).filter(Boolean),
   bar.addEventListener('click', e => { const a = (e.target.closest('[data-gb]') || { dataset: {} }).dataset.gb;
     if (a === 'main' && main) main.click(); else if (a === 'next') { const b = document.querySelector(`#tabs button[data-act="tab"]${NEXT[S.tab][1]}`); if (b) b.click(); }
     else if (a === 'go' && P.length) { const el = P[pi = (pi + 1) % P.length]; for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true; el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('gdhit'); setTimeout(() => el.classList.remove('gdhit'), 1800); } });
-
-  /* ---------- 4 · search and "Problems only" on long tables ---------- */
-  const Q = {}, PROB = '.badp,.warnp,.miss,td.bad,td.warn';
-  function drawFind() {
-    [...panelEl.querySelectorAll('table')].forEach((t, i) => {
-      const R = [...t.rows]; if (R.length < 25 || R.length > 4000 || t.closest('.card,.pvc,section,#panel').querySelector('input[type=search],.search,.gdf') || t.closest('.ebar')) return;
-      const body = R.filter(r => !r.querySelector('th') && !r.classList.contains('tot') && !r.closest('tfoot')), key = S.tab + '|' + i, st = Q[key] = Q[key] || { q: '', p: false }, isP = r => r.matches('.bad,.warn') || r.querySelector(PROB), hasP = body.some(isP);
-      if (body.some(r => [...r.cells].some(c => c.rowSpan > 1))) return;   // merged rows cannot be hidden one by one
-      const d = document.createElement('div'); d.className = 'gdf'; d.innerHTML = `<input class="in" type="search" placeholder="Search in this table" aria-label="Search in this table" value="${esc(st.q)}">${hasP ? `<label><input type="checkbox"${st.p ? ' checked' : ''}> Problems only</label>` : ''}<span class="muted"></span>`;
-      const w = t.parentElement.matches('.scroll,.tw,.twrap,.tbl') ? t.parentElement : t; w.before(d);
-      const run = () => { const q = st.q.trim().toLowerCase().split(/\s+/).filter(Boolean); let n = 0; body.forEach(r => { const x = q.length ? (r.textContent + ' ' + [...r.querySelectorAll('input')].map(v => v.value).join(' ')).toLowerCase() : '', ok = q.every(k => x.includes(k)) && !(st.p && hasP && !isP(r)); r.hidden = !ok; n += ok; }); d.lastChild.textContent = n < body.length ? `${n} of ${body.length} rows shown. Totals are for all rows` : ''; };
-      d.addEventListener('input', e => { if (e.target.type === 'checkbox') st.p = e.target.checked; else st.q = e.target.value; run(); }); if (st.q || st.p) run();
-    });
-  }
 
   /* ---------- 5 · doc numbers on Import Cashbook / Import JV ---------- */
   function drawDocs() {
@@ -10182,7 +10170,7 @@ function gdHit(q, hay) { const w = q.toLowerCase().split(/\s+/).filter(Boolean),
 
   let last = '';
   const _ra = renderAll; renderAll = function () { const r = _ra.apply(this, arguments);
-    [drawDocs, drawFind, drawMail, drawBar].forEach(f => { try { f(); } catch (e) { console.error(e); } });
+    [drawDocs, drawMail, drawBar].forEach(f => { try { f(); } catch (e) { console.error(e); } });
     const t = TAKES[S.tab]; take.hidden = !t || document.getElementById('drop').classList.contains('hidez'); if (last !== S.tab) { last = S.tab; take.open = false; } take.innerHTML = `<summary>What files does this page take?</summary><p>${esc(t || '')}. PDF: only one printed by a system; a scan or photo has no figures to read.</p>`;
     return r; };
 
@@ -10191,7 +10179,6 @@ function gdHit(q, hay) { const w = q.toLowerCase().split(/\s+/).filter(Boolean),
 #gdtake{margin:8px 0 12px;font-size:.84rem;color:var(--mut)}#gdtake summary{cursor:pointer;width:max-content;max-width:100%}#gdtake p{margin:6px 0 0;max-width:80ch}
 #gdbar{position:sticky;bottom:0;z-index:19;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0;padding:10px 68px 10px 14px;border-radius:12px;background:var(--card);border:1px solid var(--line);box-shadow:0 -6px 22px rgba(15,43,61,.14);font-size:.88rem}#gdbar[hidden]{display:none}#gdbar .sp{flex:1}#gdbar.no b{color:var(--bad,#b42318)}#gdbar.yes b{color:var(--ok,#067647)}
 .gdhit{outline:3px solid var(--pri);outline-offset:3px;border-radius:6px}
-.gdf{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0;font-size:.84rem}.gdf input[type=search]{width:240px;max-width:100%}.gdf label{display:flex;gap:6px;align-items:center}
 .gdall{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:0 0 14px}
 .gdt{display:grid;grid-template-columns:180px 1fr;gap:6px 20px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}.gdt p{display:flex;flex-wrap:wrap;gap:6px;margin:0}@media(max-width:760px){.gdt{grid-template-columns:1fr}}
 #busy .btn{margin-left:14px}@media print{#gdbar,#gdtake,.gdf,#gdbad{display:none!important}}`; document.head.appendChild(css);
@@ -10320,6 +10307,238 @@ function kpSpan(L) {
   const css = document.createElement('style');
   css.textContent = `#kpbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border:1px solid var(--pri);border-radius:12px;background:color-mix(in srgb,var(--pri) 8%,var(--card))}#kpbar>div{flex:1;min-width:220px}#kpbar span{display:block;color:var(--mut);font-size:.82rem;overflow-wrap:anywhere}#kpmail{margin-bottom:14px}.kpg{overflow-x:auto}.kpg th,.kpg td{padding-left:5px;padding-right:5px;white-space:nowrap}.kpg i.y{color:var(--ok,#067647);font-style:normal}.kpg td>button:not(.btn){width:24px;height:24px;border:0;border-radius:6px;font:inherit;font-weight:700;cursor:pointer}.kpg .m{background:color-mix(in srgb,#d92d20 16%,transparent);color:var(--bad,#b42318)}.kpg .n{background:var(--soft,#eef2f6);color:var(--mut)}`;
   document.head.appendChild(css);
+})();
+
+
+/* ===== ext: zzplus.js ===== */
+/* ====================== PLUS — tables (sort, column filter, columns, copy, drag to add up) · own menu · back / links · today per project ·
+   voucher checks against what was exported before · setting history · folder, today's files, PDF preview ======================
+   Display only: nothing here changes an amount, a rule or an output file. */
+// "1,234.50" "(12.00)" "-3" "RM 5.10" → cents; anything else (dates, codes, long ids) → null
+function zpNum(t) { t = String(t).trim(); const m = /^(\()?\s*(-)?\s*(?:RM\s*)?(-)?(\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.(\d{1,2}))?\s*\)?$/.exec(t); if (!m || !!m[1] !== /\)$/.test(t)) return null; const c = +m[4].replace(/,/g, '') * 100 + +((m[5] || '') + '00').slice(0, 2); return m[1] || m[2] || m[3] ? -c : c; }
+// sort value: [0, number] · [0, date] · [1, text] · [2] empty → numbers, then text, then empty
+function zpVal(t) { t = String(t).trim(); if (!t || /^[-–—]$/.test(t)) return [2, 0]; const n = zpNum(t); if (n != null) return [0, n]; const d = /^(\d{2})[/.](\d{2})[/.](\d{4}|\d{2})\b/.exec(t); if (d) return [0, (d[3].length < 4 ? 2000 + +d[3] : +d[3]) * 10000 + +d[2] * 100 + +d[1]]; return [1, t.toLowerCase()]; }
+function zpCmp(a, b, dir) { if (a[0] === 2 || b[0] === 2) return a[0] - b[0]; if (a[0] !== b[0]) return a[0] - b[0]; return (a[0] ? a[1].localeCompare(b[1], undefined, { numeric: true }) : a[1] - b[1]) * dir; }
+// rows of text → what Excel pastes: amounts as numbers; ids, dates and anything that looks like a formula stay text
+function zpSheet(rows) {
+  const e = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'), cell = t => { const n = zpNum(t); return n != null && !/^0\d/.test(t.trim()) ? { v: /\./.test(t) ? (n / 100).toFixed(2) : String(n / 100), n: 1, f: /\./.test(t) ? '#,##0.00' : '0' } : { v: t }; };
+  const C = rows.map(r => r.map(cell));
+  return { html: '<table>' + C.map(r => '<tr>' + r.map(c => `<td style="mso-number-format:'${c.n ? c.f.replace(/,/g, '\\,') : '\\@'}'">${e(c.v)}</td>`).join('') + '</tr>').join('') + '</table>', text: C.map(r => r.map(c => c.n ? c.v : (/^[=+@]/.test(c.v) ? "'" : '') + c.v.replace(/\s+/g, ' ')).join('\t')).join('\r\n') };
+}
+/* vouchers / journals exported before: H = {key: {id, grp, name, doc, from, to, days, total, sig, at}} */
+const zpId = v => (v.grp || '') + '|' + v.key.replace(/\d{2}\/\d{2}\/\d{4}/g, '').replace(/\|+/g, '|');
+function zpRec(v, kind) { const a = v.from || v.date, b = v.to || v.date; return { kind, id: zpId(v), name: v.payee || v.desc || v.key, doc: v.doc || '', from: dKey(a), to: dKey(b), days: Math.round((toUTC(b) - toUTC(a)) / 864e5) + 1, total: v.lines.reduce((s, l) => s + (l.amtC || 0), 0), sig: v.lines.map(l => l.acc + ':' + (l.amtC || 0)).join('|') }; }
+function zpChecks(list, H, kind) {
+  const out = [], d = n => `${String(n % 100).padStart(2, '0')}/${String(Math.floor(n / 100) % 100).padStart(2, '0')}`, span = r => r.from === r.to ? d(r.from) : `${d(r.from)} – ${d(r.to)}`, rm = c => 'RM ' + fmtC(c), keys = new Set(list.map(v => v.key));
+  list.filter(v => !v.off).forEach(v => {
+    const r = zpRec(v, kind), was = H[v.key], old = Object.entries(H).filter(([k, h]) => k !== v.key && h.kind === kind && h.id === r.id).map(([k, h]) => ({ ...h, k }));
+    if (was && was.sig !== r.sig) out.push({ level: 'warn', label: `Changed since last export: ${r.name} ${span(r)}`, detail: was.total === r.total ? 'Same total, different lines' : `${rm(was.total)} → ${rm(r.total)}` });
+    if (kind !== 'V') return;           // a journal of one month can hold parts of many days
+    const tw = old.find(h => !keys.has(h.k) && h.from <= r.to && h.to >= r.from);
+    if (tw) out.push({ level: 'warn', label: `Same day paid before: ${r.name} ${span(r)}`, detail: `${tw.doc} · ${span(tw)} · ${rm(tw.total)}` });
+    const P = old.filter(h => h.total > 0).map(h => h.total / h.days).sort((a, b) => a - b), m = P.length >= 5 ? P[Math.floor(P.length / 2)] : 0, x = r.total / r.days;
+    if (m && (x > m * 2.5 || x < m * 0.4)) out.push({ level: 'warn', label: `Unusual amount: ${r.name} ${span(r)}`, detail: `${rm(Math.round(x))} a day · usual ${rm(Math.round(m))}` });
+  });
+  return out;
+}
+// what changed between two versions of a setting → "a.b: 1 → 2"
+function zpDiff(a, b, p = '', out = []) {
+  if (out.length > 3 || a === b) return out; const o = x => x && typeof x === 'object';
+  if (o(a) && o(b)) [...new Set([...Object.keys(a), ...Object.keys(b)])].forEach(k => zpDiff(a[k], b[k], p ? p + ' › ' + k : k, out));
+  else { const s = x => x === undefined ? 'none' : o(x) ? '…' : String(x).slice(0, 40) || 'empty'; out.push(`${p}: ${s(a)} → ${s(b)}`); } return out;
+}
+const zpLeft = (ms, i, n) => { if (i < 2 || ms < 3000) return ''; const s = Math.ceil(ms / (i - 1) * (n - i + 1) / 1000); return s < 60 ? `${s}s left` : `${Math.ceil(s / 60)} min left`; };
+
+(function () {
+  if (typeof HTMLElement === 'undefined') return;
+  const $i = id => document.getElementById(id), panelEl = $i('panel'), B = document.body;
+  const LG = (k, d) => { try { const v = localStorage.getItem('zp.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, LP = (k, v) => { try { localStorage.setItem('zp.' + k, JSON.stringify(v)); } catch (e) { } };
+  const copyOut = async o => { try { await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([o.text], { type: 'text/plain' }), ...(o.html ? { 'text/html': new Blob([o.html], { type: 'text/html' }) } : {}) })]); }
+    catch (e) { const h = ev => { ev.preventDefault(); ev.clipboardData.setData('text/plain', o.text); if (o.html) ev.clipboardData.setData('text/html', o.html); }; document.addEventListener('copy', h, { once: true }); document.execCommand('copy'); document.removeEventListener('copy', h); } };
+  function dlg(title, html, cls = '') { const d = document.createElement('dialog'); d.className = 'zpdlg ' + cls; d.setAttribute('aria-label', title); d.innerHTML = `<header><b>${esc(title)}</b><button class="btn sm" data-x aria-label="Close">✕</button></header><div class="zpb">${html}</div>`; B.append(d); d.addEventListener('close', () => d.remove()); d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-x]')) d.close(); }); d.showModal(); return d; }
+
+  /* ---------- pages: id, back / forward, link, scroll of each page, last page, pins, hidden, status dot ---------- */
+  const btns = () => [...document.querySelectorAll('#tabs button[data-act="tab"]')], pid = b => { const d = b.dataset, x = d.term || d.pv || d.jv || d.et || d.mail || d.co; return d.v + (x ? '.' + x : ''); }, nm = b => (b.querySelector('.tn') || b).textContent.trim();
+  const curB = () => document.querySelector('#tabs button.on'), byId = id => btns().find(b => pid(b) === id), goPage = id => { const b = byId(id); if (b) b.click(); return !!b; };
+  // "Kuala Terengganu" is a terminal, a voucher page and a journal page: the group tells them apart
+  const full = b => { const g = b.closest('.gbody'), h = g && g.previousElementSibling, t = h && h.matches('.grp') ? h.querySelector('span').textContent.trim() : ''; return /^(Import Cashbook|Import JV)$/.test(t) ? `${nm(b)} · ${t.slice(7)}` : nm(b); };
+  let cur = '', pop = false, ready = false; const POS = {}, ST = {}; let pins = LG('pins', []), hide = LG('hide', []);
+  ['pointerdown', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, () => { if (cur) POS[cur] = window.scrollY; }, true));
+  const pinBox = document.createElement('div'); pinBox.id = 'zppin'; $i('tabs').before(pinBox);
+  function menu() {
+    btns().forEach(b => { const id = pid(b), s = ST[id]; b.hidden = hide.includes(id) && !b.classList.contains('on'); let d = b.querySelector('.zpd'); if (!s) { if (d) d.remove(); return; } if (!d) { d = document.createElement('i'); b.append(d); } d.className = 'zpd ' + s; d.title = { no: 'Not ready', warn: 'To check', yes: 'Ready' }[s]; });
+    const P = pins.map(byId).filter(Boolean); pinBox.innerHTML = P.map(b => `<button data-zpgo="${esc(pid(b))}" class="${b.classList.contains('on') ? 'on' : ''}">★ ${esc(full(b))}</button>`).join('');
+    const f = document.querySelector('#side .plfoot'); if (f && !f.querySelector('[data-zp="menu"]')) f.insertAdjacentHTML('beforeend', '<div><button data-zp="menu">Edit menu</button></div>');
+  }
+  function editMenu() {
+    const d = dlg('Edit menu', `<table class="t dense"><tr><th>Page</th><th>Pin</th><th>Show</th></tr>${btns().map(b => { const id = pid(b); return `<tr><td>${esc(full(b))}</td><td><input type="checkbox" data-k="pin" data-id="${esc(id)}" aria-label="Pin ${esc(nm(b))}"${pins.includes(id) ? ' checked' : ''}></td><td>${id === 'H' ? '' : `<input type="checkbox" data-k="show" data-id="${esc(id)}" aria-label="Show ${esc(nm(b))}"${hide.includes(id) ? '' : ' checked'}>`}</td></tr>`; }).join('')}</table>`);
+    d.addEventListener('change', e => { const { k, id } = e.target.dataset, on = e.target.checked; if (k === 'pin') pins = pins.filter(x => x !== id).concat(on ? id : []); else hide = hide.filter(x => x !== id).concat(on ? [] : id); LP('pins', pins); LP('hide', hide); menu(); });
+  }
+  const _rt = renderTabs; renderTabs = function () { const r = _rt.apply(this, arguments); try { menu(); } catch (e) { } return r; };
+  function moved() {
+    const b = curB(), id = b ? pid(b) : ''; if (!id || id === cur) return; const first = !cur; cur = id; clearSel();
+    if (!ready) return;
+    if (id !== 'H') LP('last', id);
+    if (!pop) { try { history[first ? 'replaceState' : 'pushState'](null, '', '#' + id); } catch (e) { } }
+    if (!first) setTimeout(() => { if (cur === id) window.scrollTo(0, POS[id] || 0); }, 0);
+  }
+  window.addEventListener('popstate', () => { const id = decodeURIComponent(location.hash.slice(1)) || 'H'; if (id === cur) return; document.querySelectorAll('dialog[open]').forEach(d => d.close()); pop = true; try { goPage(id); } finally { setTimeout(() => { pop = false; }, 0); } });
+
+  /* ---------- view: text size, compact, no animation ---------- */
+  const V = Object.assign({ z: 100, c: 0, l: 0, s: 0 }, LG('view', {})), view = () => { document.documentElement.style.setProperty('--zpz', V.z / 100); B.classList.toggle('zpc', !!V.c); B.classList.toggle('zpl', !!V.l); vb.querySelector('output').textContent = V.z + '%'; vb.querySelectorAll('input').forEach(i => { i.checked = !!V[i.dataset.k]; }); };
+  let AC = null; const beep = () => { try { AC = AC || new AudioContext(); AC.resume(); [660, 880].forEach((f, i) => { const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime + i * .16; o.frequency.value = f; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.2, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .35); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + .4); }); } catch (e) { } };
+  const vb = document.createElement('details'); vb.id = 'zpview'; vb.innerHTML = '<summary>View</summary><div><p><button class="btn sm" data-z="-10" aria-label="Smaller text">A−</button><output></output><button class="btn sm" data-z="10" aria-label="Bigger text">A+</button></p><label><input type="checkbox" data-k="c"> Compact</label><label><input type="checkbox" data-k="l"> No animation</label><label><input type="checkbox" data-k="s"> Sound when done</label></div>'; $i('thm').before(vb);
+  vb.addEventListener('click', e => { const b = e.target.closest('[data-z]'); if (b) { V.z = Math.min(140, Math.max(80, V.z + +b.dataset.z)); LP('view', V); view(); } }); vb.addEventListener('change', e => { V[e.target.dataset.k] = +e.target.checked; LP('view', V); view(); if (e.target.dataset.k === 's' && V.s) beep(); }); view();
+  document.addEventListener('click', e => { if (vb.open && !vb.contains(e.target)) vb.open = false; });
+
+  /* ---------- tables ---------- */
+  const T = {}, PROB = '.badp,.warnp,.miss,td.bad,td.warn', isP = r => r.matches('.bad,.warn') || !!r.querySelector(PROB);
+  const txt = c => { const i = c && c.querySelector('input:not([type=checkbox]),select'); return i ? (i.tagName === 'SELECT' ? (i.selectedOptions[0] || {}).text || '' : i.value) : c ? c.textContent.trim() : ''; };
+  function tables() {
+    [...panelEl.querySelectorAll('table')].forEach((t, i) => {
+      const R = [...t.rows]; if (R.length < 4 || R.length > 4000 || t.closest('.ebar,.kpg')) return;
+      const w = t.parentElement.matches('.scroll,.tw,.twrap,.tbl') ? t.parentElement : t; if (w.matches('.scroll') && R.length <= 600) t.classList.add('zpst');
+      const head = R[0], end = r => r.classList.contains('tot') || !!r.closest('tfoot'), body = R.filter(r => r !== head && !r.querySelector('th') && !end(r));
+      if (body.length < 3 || !head.querySelector('th') || R.some(r => [...r.cells].some(c => c.rowSpan > 1))) return;   // merged rows cannot be moved or hidden one by one
+      const H = [...head.cells], names = H.map(c => c.textContent.trim()), key = names.join('|').slice(0, 200), st = T[cur + '|' + i + '|' + key] = T[cur + '|' + i + '|' + key] || { q: '', p: false, col: '', val: '', s: null };
+      const flat = !H.some(c => c.colSpan > 1) && !body.some(r => r.cells.length !== H.length || [...r.cells].some(c => c.colSpan > 1));
+      /* sort: click a header; third click = as it was. Only when every row is a plain row in one block */
+      const lastB = body[body.length - 1], block = flat && body.every(r => r.parentNode === lastB.parentNode) && R.indexOf(lastB) - R.indexOf(body[0]) === body.length - 1;
+      const sort = () => { const o = st.s ? body.map(r => [zpVal(txt(r.cells[st.s[0]])), r]).sort((a, b) => zpCmp(a[0], b[0], st.s[1])).map(x => x[1]) : body, m = document.createTextNode(''); body[0].parentNode.insertBefore(m, [...body[0].parentNode.children].find(r => body.includes(r))); m.after(...o); m.remove(); H.forEach((c, j) => { c.dataset.zps = st.s && st.s[0] === j ? (st.s[1] > 0 ? '▲' : '▼') : ''; }); };
+      if (block) { H.forEach((c, j) => { if (!names[j] || c.querySelector('input,button,select') || c.dataset.act) return; c.classList.add('zpsort'); c.addEventListener('click', () => { if (!t.isConnected) return; st.s = !st.s || st.s[0] !== j ? [j, 1] : st.s[1] > 0 ? [j, -1] : null; sort(); }); }); if (st.s) sort(); }
+      if (body.length < 24 || t.closest('.card,.pvc,section,#panel').querySelector('input[type=search],.search')) return;
+      const hasP = body.some(isP), cols = LG('cols', {}), off = new Set(cols[key] || []), d = document.createElement('div'); d.className = 'gdf';
+      d.innerHTML = `<input class="in" type="search" placeholder="Search in this table" aria-label="Search in this table" value="${esc(st.q)}">${flat ? `<select class="in" data-f="col" aria-label="Column"><option value="">All columns</option>${names.map((n, j) => n ? `<option value="${j}"${st.col === String(j) ? ' selected' : ''}>${esc(n)}</option>` : '').join('')}</select><select class="in" data-f="val" aria-label="Value" hidden></select>` : ''}${hasP ? `<label><input type="checkbox"${st.p ? ' checked' : ''}> Problems only</label><button class="btn sm" data-f="next">Next problem ↓</button>` : ''}<button class="btn sm" data-f="copy">Copy table</button>${names.length > 3 ? `<details class="zpcols"><summary class="btn sm">Columns</summary><div>${names.map((n, j) => n ? `<label><input type="checkbox" data-c="${j}"${off.has(j) ? '' : ' checked'}> ${esc(n)}</label>` : '').join('')}</div></details>` : ''}<span class="muted"></span>`;
+      w.before(d); const sel = d.querySelector('[data-f="val"]'), note = d.lastChild;
+      const vals = () => { if (!sel) return; const V = st.col === '' ? [] : [...new Set(body.map(r => txt(r.cells[+st.col])))]; sel.hidden = V.length < 2 || V.length > 200; if (sel.hidden) st.val = ''; else sel.innerHTML = '<option value="">All values</option>' + V.sort((a, b) => zpCmp(zpVal(a), zpVal(b), 1)).map(v => `<option value="=${esc(v)}"${st.val === '=' + v ? ' selected' : ''}>${esc(v || '(empty)')}</option>`).join(''); if (sel.value !== st.val) st.val = sel.value; };
+      const run = () => { const q = st.q.trim().toLowerCase().split(/\s+/).filter(Boolean), j = flat ? st.col : ''; let n = 0; body.forEach(r => { const c = j === '' ? null : txt(r.cells[+j]), x = !q.length ? '' : (c != null ? c : r.textContent + ' ' + [...r.querySelectorAll('input')].map(v => v.value).join(' ')).toLowerCase(), ok = q.every(k => x.includes(k)) && !(c != null && st.val && st.val !== '=' + c) && !(st.p && hasP && !isP(r)); r.hidden = !ok; n += ok; }); note.textContent = n < body.length ? `${n} of ${body.length} rows shown. Totals are for all rows` : ''; };
+      const colsRun = () => { R.forEach(r => { let k = 0; [...r.cells].forEach(c => { const sp = c.dataset.zpcs ? +c.dataset.zpcs : c.colSpan; let n = 0; for (let x = 0; x < sp; x++) n += off.has(k + x); k += sp; c.classList.toggle('zpoff', n === sp); if (sp > 1) { c.dataset.zpcs = sp; if (n < sp) c.colSpan = sp - n; } }); }); const s = d.querySelector('.zpcols summary'); if (s) s.textContent = off.size ? `Columns · ${off.size} hidden` : 'Columns'; };
+      let pi = -1; vals(); if (st.q || st.p || st.val) run(); if (off.size) colsRun();
+      d.addEventListener('input', e => { const x = e.target; if (x.dataset.c) { x.checked ? off.delete(+x.dataset.c) : off.add(+x.dataset.c); if (off.size >= names.filter(Boolean).length) { off.delete(+x.dataset.c); x.checked = true; return; } const C = LG('cols', {}); if (off.size) C[key] = [...off]; else delete C[key]; LP('cols', C); return colsRun(); } if (x.dataset.f === 'col') { st.col = x.value; st.val = ''; vals(); } else if (x.dataset.f === 'val') st.val = x.value; else if (x.type === 'checkbox') st.p = x.checked; else st.q = x.value; run(); });
+      d.addEventListener('click', async e => { const a = (e.target.closest('[data-f]') || { dataset: {} }).dataset.f;
+        if (a === 'copy') { const L = [...t.rows].filter(r => !r.hidden).map(r => [...r.cells].filter(c => !c.classList.contains('zpoff')).flatMap(c => [txt(c), ...Array(c.colSpan - 1).fill('')])); await copyOut(zpSheet(L)); toast(`${L.length} rows copied`); }
+        else if (a === 'next') { const L = [...t.rows].filter(r => body.includes(r) && !r.hidden && isP(r)); if (!L.length) return; const r = L[pi = (pi + 1) % L.length]; r.scrollIntoView({ block: 'center', behavior: V.l ? 'auto' : 'smooth' }); r.classList.add('gdhit'); setTimeout(() => r.classList.remove('gdhit'), 1800); } });
+    });
+  }
+  document.addEventListener('click', e => { document.querySelectorAll('.zpcols[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; }); });
+
+  /* ---------- drag over cells: count, sum, copy ---------- */
+  const pill = document.createElement('div'); pill.id = 'zpsum'; pill.hidden = true; B.append(pill); let A = null, SEL = [], drag = false;
+  const clearSel = () => { SEL.forEach(c => c.classList.remove('zps')); SEL = []; pill.hidden = true; };
+  const cellOf = e => { const c = e.target.closest && e.target.closest('#panel td'); return c && !e.target.closest('input,select,textarea,button,a,label,[draggable="true"],[contenteditable="true"]') ? c : null; };
+  function pick(a, b) {
+    clearSel(); const t = a.closest('table'), R = [...t.rows], r1 = R.indexOf(a.parentNode), r2 = R.indexOf(b.parentNode), c1 = Math.min(a.cellIndex, b.cellIndex), c2 = Math.max(a.cellIndex, b.cellIndex);
+    SEL = R.slice(Math.min(r1, r2), Math.max(r1, r2) + 1).filter(r => !r.hidden).flatMap(r => [...r.cells].slice(c1, c2 + 1).filter(c => !c.classList.contains('zpoff'))); SEL.forEach(c => c.classList.add('zps'));
+    const X = SEL.map(txt), N = X.map(zpNum).filter(n => n != null), dec = X.some(x => zpNum(x) != null && /\./.test(x)), s = N.reduce((p, n) => p + n, 0);
+    pill.innerHTML = `<span>${SEL.length} cells</span>${N.length ? `<b>Sum ${dec ? fmtC(s) : (s / 100).toLocaleString('en-MY')}</b>` : ''}<button class="btn sm" data-c>Copy</button><button class="btn sm" data-n aria-label="Clear">✕</button>`; pill.hidden = false;
+  }
+  panelEl.addEventListener('mousedown', e => { if (e.button) return; if (SEL.length) clearSel(); A = cellOf(e); drag = false; });
+  panelEl.addEventListener('mouseover', e => { if (!A || !(e.buttons & 1)) return; const c = cellOf(e); if (!c || c.closest('table') !== A.closest('table') || !drag && c === A) return; if (!drag) { drag = true; B.classList.add('zpdrag'); } const s = getSelection(); if (s) s.removeAllRanges(); pick(A, c); });
+  window.addEventListener('mouseup', () => { A = null; B.classList.remove('zpdrag'); });
+  pill.addEventListener('click', async e => { if (e.target.closest('[data-n]')) return clearSel(); if (e.target.closest('[data-c]')) { const m = new Map(); SEL.forEach(c => { m.has(c.parentNode) || m.set(c.parentNode, []); m.get(c.parentNode).push(txt(c)); }); await copyOut(zpSheet([...m.values()])); toast(`${SEL.length} cells copied`); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && SEL.length) clearSel(); });
+
+  /* ---------- vouchers and journals: exported before, reviewed by ---------- */
+  let HI = {}, RV2 = {}; EXT.load.push(async () => { HI = await DB.get('zpHist', {}); RV2 = await DB.get('zpRev', {}); });
+  const listOf = k => (k === 'V' ? pvList() : jvList()).filter(v => !v.off);
+  const _so = saveBlobOut; saveBlobOut = function (name) { const r = _so.apply(this, arguments), k = /^IMPORT CASH/i.test(name) ? 'V' : /^IMPORT JV/i.test(name) ? 'J' : '';
+    if (k) try { const at = Date.now(); listOf(k).forEach(v => { HI[v.key] = { ...zpRec(v, k), at }; }); const L = Object.entries(HI).sort((a, b) => b[1].at - a[1].at); if (L.length > 3000) HI = Object.fromEntries(L.slice(0, 3000)); DB.set('zpHist', HI); } catch (e) { console.error(e); } return r; };
+  const sigOf = L => L.map(v => v.key + '#' + (v.doc || '') + '#' + v.lines.map(l => l.acc + ':' + (l.amtC || 0)).join('|')).join('\n'), revKey = () => S.tab + '.' + ((S.tab === 'V' ? PV.sel : JV.sel) || 'ALL');
+  const inSel = (k, L) => { const s = (k === 'V' ? PV.sel : JV.sel) || 'ALL'; return L.filter(v => k === 'V' ? pvInGrp(v, s) : s === 'ALL' || jvGrp(v) === s); };
+  ['V', 'J'].forEach(k => { const _r = EXT.render[k]; if (!_r) return; EXT.render[k] = function () { _r.apply(this, arguments); try {
+    const s = (k === 'V' ? PV.sel : JV.sel) || 'ALL', c = panelEl.querySelector('section.card'); if (s === 'SET' || !c) return; const L = inSel(k, listOf(k)); if (!L.length) return;
+    const W = zpChecks(L, HI, k), rv = RV2[revKey()], same = rv && rv.sig === sigOf(L), when = rv && new Date(rv.at).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    c.insertAdjacentHTML('beforeend', `${W.length ? chkHtml(W) : ''}<div class="zprev"><span class="pill ${same ? 'okp' : rv ? 'warnp' : ''}">${same ? `✓ Reviewed by ${esc(rv.who)} · ${when}` : rv ? `Changed after review by ${esc(rv.who)}` : 'Not reviewed'}</span>${same ? '' : '<button class="btn sm" data-zp="rev">Mark reviewed</button>'}</div>`);
+  } catch (e) { console.error(e); } }; });
+
+  /* ---------- setting history ---------- */
+  const SN = { cfg: 'Terminal rules', projects: 'Projects', customProjects: 'Custom projects', emailDir: 'Email directory', mailCfg: 'Email settings', msNames: 'Merchant names', msOff: 'Merchant list', msProf: 'Merchant profile', msProjects: 'Merchant projects', pvCfg: 'Cash Book / Journal codes', setB: 'Prolintas', setC: 'Ferry', setE: 'Email merge', setK: 'KLIA', setT: 'TBS' }, WAS = {}; let LOG = [], watch = false, reading = 0;   // reading: a dropped file updates its own project, nobody changed a setting
+  const js = v => { try { const s = JSON.stringify(v); return s && s.length < 3e5 ? s : null; } catch (e) { return null; } };
+  EXT.load.push(async () => { LOG = await DB.get('zpLog', []); for (const k of Object.keys(SN)) { const v = await DB.get(k, undefined), s = v === undefined ? null : js(v); if (s) WAS[k] = { s, v: structuredClone(v) }; else delete WAS[k]; } watch = true; });
+  const _ds = DB.set; DB.set = function (k, v) { const r = _ds.call(DB, k, v); if (watch && SN[k]) try { const s = js(v), o = WAS[k]; if (s) WAS[k] = { s, v: structuredClone(v) }; else delete WAS[k];
+    if (s && o && s !== o.s && !reading) { const now = Date.now(), p = LOG[0], b = p && p.k === k && now - p.at < 60000 ? p : null; const old = b ? b.old : o.v;   // typing one setting box by box is one change
+      const e = { k, at: now, who: (typeof FB !== 'undefined' && FB.who) || LG('who', ''), old, txt: zpDiff(old, v).join(' · ') }; if (b) LOG.shift(); if (js(old) !== s) LOG.unshift(e); LOG = LOG.slice(0, 30); let n = 0; LOG = LOG.filter(x => (n += (js(x.old) || '').length) < 1.5e6); _ds.call(DB, 'zpLog', LOG); } } catch (e) { console.error(e); } return r; };
+  const _rl = renderL; renderL = function () { _rl.apply(this, arguments); if (!LOG.length) return; panelEl.insertAdjacentHTML('beforeend', `<section class="card" id="zplog"><h3>Setting changes</h3><div class="scroll tall"><table class="t dense"><tr><th>When</th><th>Who</th><th>Setting</th><th>Change</th><th></th></tr>${LOG.map((x, i) => `<tr><td>${new Date(x.at).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(x.who || '—')}</td><td>${esc(SN[x.k])}</td><td>${esc(x.txt)}</td><td><button class="btn sm" data-zp="undo" data-i="${i}">Put back</button></td></tr>`).join('')}</table></div></section>`); };
+
+  /* ---------- Overview: per project, continue, hand over, print ---------- */
+  const PRJ = [['Kuala Terengganu', f => f.module === 'A' && f.term === 'KT', 'KT', ['OPPAY', 'MANKT'], 'A.KT'], ['Melaka Sentral', f => f.module === 'A' && f.term === 'MS', 'MS', ['OPPAYMS', 'MANMS'], 'A.MS'], ['Prolintas', f => f.module === 'B', 'PRO', ['PRO'], 'B'], ['Ferry', f => f.module === 'C', 'FERRY', ['FERRY'], 'C'], ['KLIA TQMS', f => f.module === 'K', 'KLIA', ['KLIA'], 'K'], ['TBS', f => f.module === 'T', 'TBS', [], 'T'], ['KTM', () => false, 'KTM', ['KTMB'], '']];
+  function today() {
+    let pv = [], M = []; const F = (S.files || []).filter(f => f.ok); try { pv = pvList().filter(v => !v.off); } catch (e) { } try { M = Object.keys(ML_TPL0).flatMap(id => mlEmails(id).filter(e => e.att.length).map(e => ({ p: Object.keys(ML_PAGES).find(p => ML_PAGES[p].includes(id)), bad: mlProblems(e).length }))); } catch (e) { }
+    return PRJ.map(([name, mine, g, mp, page]) => { const n = F.filter(mine).length, L = pv.filter(v => pvInGrp(v, g)), E = M.filter(m => mp.includes(m.p)), s = page && ST[page]; return { name, g, page, n, v: L.length, doc: L.filter(v => v.doc).length, bad: L.filter(v => !v.ok).length || (s === 'no' ? 1 : 0), warn: s === 'warn', mail: E.length, mbad: E.filter(m => m.bad).length, mp: mp[0], tot: L.reduce((a, v) => a + v.total, 0) }; }).filter(x => x.n || x.v || x.mail);
+  }
+  const _h = EXT.render.H; EXT.render.H = function () {
+    _h.apply(this, arguments); const hero = panelEl.querySelector('.hero2 .hb'), last = LG('last', ''), lb = last && byId(last); if (hero && lb) hero.insertAdjacentHTML('afterend', ` <button class="btn" data-zpgo="${esc(last)}">Continue: ${esc(full(lb))}</button>`);
+    const X = today(), k = panelEl.querySelector('.hero2'); if (!X.length || !k) return; const go = (p, t, c) => p && byId(p) ? `<button class="lnk ${c || ''}" data-zpgo="${p}">${t}</button>` : `<span class="${c || ''}">${t}</span>`;
+    k.insertAdjacentHTML('afterend', `<section class="card" id="zptoday"><h3>Today <span class="sp"></span><button class="btn sm" data-zp="hand">Copy for handover</button><button class="btn sm" data-zp="print">Print</button></h3><div class="scroll"><table class="t"><tr><th>Project</th><th>Files</th><th>Check</th><th>Vouchers</th><th>Emails</th><th class="r">RM</th></tr>${X.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${x.n ? go(x.page, x.n + ' ✓') : x.v ? '✓' : '—'}</td><td>${x.bad ? '<span class="pill badp">✕ check</span>' : x.warn ? '<span class="pill warnp">⚠ check</span>' : x.v || ST[x.page] ? '<span class="pill okp">✓</span>' : '—'}</td><td>${x.v ? go('V.' + x.g, x.doc === x.v ? x.v + ' ✓' : `${x.v} · no Doc No`) : '—'}</td><td>${x.mail ? go('Q.' + x.mp, x.mbad ? `${x.mail} · ${x.mbad} to fix` : x.mail + ' ✓') : '—'}</td><td class="r">${x.v ? fmtC(x.tot) : '—'}</td></tr>`).join('')}<tr class="tot"><td colspan="5">Total</td><td class="r">${fmtC(X.reduce((a, x) => a + x.tot, 0))}</td></tr></table></div></section>`);
+  };
+  const hand = () => { const X = today(), todo = [...panelEl.querySelectorAll('.todo li b')].map(b => '- ' + b.textContent.trim()), d = new Date(); return [`Settlement ${dmyStr({ d: d.getDate(), m: d.getMonth() + 1, y: d.getFullYear() })}`, '', ...X.map(x => `${x.name}: ${[x.n ? `${x.n} file${x.n > 1 ? 's' : ''}` : '', x.v ? `${x.v} voucher${x.v > 1 ? 's' : ''} RM ${fmtC(x.tot)}${x.doc < x.v ? ' (no Doc No)' : ''}` : '', x.mail ? `${x.mail} email${x.mail > 1 ? 's' : ''} prepared` : '', x.bad ? 'CHECK' : ''].filter(Boolean).join(', ')}`), ...(todo.length ? ['', 'Still to do:', ...todo] : [])].join('\r\n'); };
+
+  /* ---------- files: folder, today's files, same file twice, PDF preview ---------- */
+  const JUNK = /(^|\/)(~\$|\.|Thumbs\.db|desktop\.ini)/i, seen = new Set();
+  const walk = async (e, out, dep = 0) => { if (e.isFile) { if (!JUNK.test(e.name)) out.push(await new Promise((ok, no) => e.file(ok, no))); return; } if (dep > 5) return; const rd = e.createReader(); for (;;) { const L = await new Promise((ok, no) => rd.readEntries(ok, no)); if (!L.length) break; for (const x of L) await walk(x, out, dep + 1); } };
+  window.addEventListener('drop', async e => {
+    const E = [...((e.dataTransfer || {}).items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean); if (!E.some(x => x.isDirectory)) return;
+    e.preventDefault(); e.stopImmediatePropagation(); B.classList.remove('dragging'); $i('drop').classList.remove('over'); const out = [];
+    try { for (const x of E) await walk(x, out); } catch (er) { return toast('The folder could not be read: ' + er.message, 'bad'); }
+    if (!out.length) return toast('The folder is empty', 'warn'); if (out.length > 60 && !confirm(`Read ${out.length} files?`)) return; handleFiles(out);
+  }, true);
+  const _hf = handleFiles; handleFiles = async function (list) {
+    const L = [...list], on = new Set((S.files || []).map(f => f.name)), dup = new Set(), now = new Set(); L.forEach(f => { const k = f.name + '|' + f.size; if (now.has(k) || seen.has(k) && on.has(f.name)) dup.add(f.name); now.add(k); }); now.forEach(k => seen.add(k));
+    if (dup.size) toast(`Dropped twice: ${[...dup].slice(0, 3).join(', ')}${dup.size > 3 ? ` +${dup.size - 3}` : ''}`, 'warn'); Object.keys(ST).forEach(k => delete ST[k]); reading++; try { return await _hf(L); } finally { reading--; }
+  };
+  async function todays(change) {
+    let dir = change ? null : await DB.get('zpDir', null);
+    try { if (dir && await dir.queryPermission({ mode: 'read' }) !== 'granted' && await dir.requestPermission({ mode: 'read' }) !== 'granted') return; if (!dir) { dir = await showDirectoryPicker({ id: 'se-in', mode: 'read' }); await DB.set('zpDir', dir); } } catch (e) { if (e.name !== 'AbortError') toast('Folder: ' + e.message, 'bad'); return; }
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0); const F = [];
+    await busy('Looking for today\'s files…', async () => { const go = async (h, dep) => { for await (const x of h.values()) { if (JUNK.test(x.name)) continue; if (x.kind === 'directory') { if (dep < 2) await go(x, dep + 1); } else if (/\.(xlsx|xlsm|xls|csv|zip|pdf)$/i.test(x.name)) { const f = await x.getFile(); if (f.lastModified >= +d0) F.push(f); } } }; await go(dir, 0); });
+    F.sort((a, b) => b.lastModified - a.lastModified);
+    const d = dlg(`Today's files · ${dir.name}`, `${F.length ? `<table class="t dense"><tr><th></th><th>File</th><th>Time</th></tr>${F.map((f, i) => `<tr><td><input type="checkbox" checked data-i="${i}" aria-label="${esc(f.name)}"></td><td>${esc(f.name)}</td><td>${new Date(f.lastModified).toTimeString().slice(0, 5)}</td></tr>`).join('')}</table>` : '<p>No file from today</p>'}<div class="actions">${F.length ? '<button class="btn pri" data-o>Open</button>' : ''}<button class="btn" data-ch>Change folder</button></div>`);
+    d.addEventListener('click', e => { if (e.target.closest('[data-ch]')) { d.close(); todays(true); } else if (e.target.closest('[data-o]')) { const L = [...d.querySelectorAll('input:checked')].map(i => F[+i.dataset.i]); d.close(); handleFiles(L); } });
+  }
+  const pdfOf = el => { const b = el.querySelector('[data-act="mlrm"]'), n = b && b.dataset.n; return n && /\.pdf$/i.test(n) ? (ML.att[b.dataset.id] || []).find(x => x.name === n) : null; };
+  panelEl.addEventListener('click', e => { const m = e.target.closest('.mlatt'); if (!m || e.target.closest('button')) return; const x = pdfOf(m); if (!x) return; const u = URL.createObjectURL(new Blob([x.buf], { type: 'application/pdf' })); dlg(x.name, `<iframe src="${u}" title="${esc(x.name)}"></iframe>`, 'big').addEventListener('close', () => URL.revokeObjectURL(u)); });
+
+  /* ---------- long jobs: bar, time left, title when done ---------- */
+  const bz = $i('busy'), bt = $i('busyTxt'), pb = document.createElement('div'); pb.id = 'zpbar'; pb.hidden = true; pb.innerHTML = '<i></i><span></span>'; bz.append(pb); let t0 = 0, title0 = '';
+  new MutationObserver(() => { const m = /(\d+) of (\d+)/.exec(bt.textContent), n = m ? +m[2] : 0; pb.hidden = n < 2; if (n < 2) return; pb.firstChild.style.width = (+m[1] - 1) / n * 100 + '%'; pb.lastChild.textContent = zpLeft(Date.now() - t0, +m[1], n); }).observe(bt, { childList: true, characterData: true, subtree: true });
+  new MutationObserver(() => { if (!bz.hidden) { t0 = t0 || Date.now(); return; } const long = t0 && Date.now() - t0 > 5000; t0 = 0; pb.hidden = true; if (long && V.s) beep(); if (!long || !document.hidden) return; title0 = title0 || document.title; document.title = '✓ Done · ' + title0; if (typeof Notification !== 'undefined' && Notification.permission === 'granted') try { new Notification('Settlement Engine', { body: 'Done' }); } catch (e) { } }).observe(bz, { attributes: true, attributeFilter: ['hidden'] });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && title0) { document.title = title0; title0 = ''; } });
+
+  /* ---------- buttons ---------- */
+  document.addEventListener('click', async e => {
+    const g = e.target.closest('[data-zpgo]'); if (g) return void goPage(g.dataset.zpgo); const b = e.target.closest('[data-zp]'), a = b && b.dataset.zp; if (!a) return;
+    if (a === 'menu') editMenu(); else if (a === 'today') todays();
+    else if (a === 'hand') { await copyOut({ text: hand() }); toast('Copied'); }
+    else if (a === 'print') { B.classList.add('zpprint'); window.addEventListener('afterprint', () => B.classList.remove('zpprint'), { once: true }); window.print(); }
+    else if (a === 'rev') { const who = (prompt('Reviewed by', LG('who', '') || (typeof FB !== 'undefined' && FB.who) || '') || '').trim(); if (!who) return; LP('who', who); RV2[revKey()] = { who, at: Date.now(), sig: sigOf(inSel(S.tab, listOf(S.tab))) }; await DB.set('zpRev', RV2); renderAll(); }
+    else if (a === 'undo') { const x = LOG[+b.dataset.i]; if (!x || !confirm(`Put back ${SN[x.k]} as it was before ${new Date(x.at).toLocaleString('en-GB')}?\n\nLater changes to ${SN[x.k]} are undone too.`)) return; await DB.set(x.k, x.old); location.reload(); }
+  });
+  if (window.showDirectoryPicker) $i('drop').insertAdjacentHTML('beforeend', '<button class="btn sm" id="zptf" data-zp="today">Today\'s files</button>');
+
+  const _ra = renderAll; renderAll = function () {
+    const r = _ra.apply(this, arguments);
+    try { moved(); clearSel(); tables(); const g = $i('gdbar'); if (g && cur) { if (g.className) ST[cur] = g.className === 'no' ? 'no' : /^⚠/.test(g.textContent) ? 'warn' : 'yes'; else delete ST[cur]; } menu(); panelEl.querySelectorAll('.mlatt').forEach(m => { if (pdfOf(m)) { m.classList.add('zppdf'); m.title = 'Click to preview'; } }); } catch (e) { console.error(e); }
+    return r;
+  };
+  // runs last of all loaders: from here on a page change goes into the browser history
+  EXT.load.push(async () => { if (ready) return; const id = decodeURIComponent(location.hash.slice(1)); setTimeout(() => { ready = true; cur = ''; if (id && id !== 'H' && byId(id)) goPage(id); else moved(); }, 0); });
+
+  const css = document.createElement('style'); css.textContent = `
+main,#side #tabs,#zppin{zoom:var(--zpz,1)}
+#zppin:not(:empty){padding:4px 0 8px;border-bottom:1px solid var(--line);margin-bottom:6px}#zppin button{display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:.86rem;padding:7px 10px;border-radius:8px;cursor:pointer}#zppin button:hover,#zppin button.on{background:color-mix(in srgb,var(--pri) 12%,var(--card))}body.plmin #zppin{display:none}
+[data-theme="dark"] .t tr:is(.unew,.uold)>td{color:var(--ink)}#tabs button[hidden]{display:none!important}.zpd{width:8px;height:8px;border-radius:50%;flex:none;margin-left:auto}.zpd.no{background:var(--bad,#b42318)}.zpd.warn{background:var(--warn,#d97706)}.zpd.yes{background:var(--ok,#067647)}
+#zpview{position:relative;font-size:.84rem}#zpview summary{cursor:pointer;padding:6px 10px;list-style:none;border:1px solid var(--line);border-radius:8px}#zpview>div{position:absolute;right:0;top:calc(100% + 6px);z-index:60;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(15,43,61,.18);padding:12px;display:grid;gap:10px;width:170px}#zpview p{display:flex;align-items:center;justify-content:space-between;margin:0}#zpview label{display:flex;gap:8px;align-items:center;cursor:pointer}
+body.zpc main{padding:10px 14px 40px}body.zpc .card{padding:10px 14px;margin-bottom:10px}body.zpc .t td{padding-top:2px!important;padding-bottom:2px!important}body.zpc .t th{padding-top:4px!important;padding-bottom:4px!important}body.zpc .hint{margin:0 0 6px}body.zpc .stats{margin:6px 0}body.zpc .stat{padding:4px 10px}
+body.zpl *,body.zpl *::before,body.zpl *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}body.zpl .card,body.zpl .kpi,body.zpl .hero2{box-shadow:none!important;backdrop-filter:none!important}
+.zpsort{cursor:pointer}.zpsort:hover{color:var(--pri)}.zpsort[data-zps]:not([data-zps=""])::after{content:' ' attr(data-zps);font-size:.7em;color:var(--pri)}.zpoff{display:none!important}
+:where(.zpst td:first-child:not([colspan])){background:var(--card)}.zpst td:first-child:not([colspan]){position:sticky;left:0;z-index:1}.zpst tr:first-child th:first-child{left:0;z-index:3!important}.zpst th{z-index:2!important}.zpst tr.tot:last-child td{position:sticky;bottom:0;z-index:2}
+.gdf{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0;font-size:.84rem}.gdf input[type=search]{width:220px;max-width:100%}.gdf select{max-width:180px}.gdf label{display:flex;gap:6px;align-items:center}.zpcols{position:relative}.zpcols summary{list-style:none}.zpcols>div{position:absolute;z-index:20;top:calc(100% + 4px);left:0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;display:grid;gap:6px;max-height:300px;overflow:auto;min-width:190px;box-shadow:0 10px 30px rgba(15,43,61,.18)}
+#panel td.zps{background:color-mix(in srgb,var(--pri) 24%,var(--card))!important}body.zpdrag{user-select:none;cursor:cell}#zpsum{position:fixed;left:50%;transform:translateX(-50%);bottom:74px;z-index:70;display:flex;gap:12px;align-items:center;background:var(--card);color:var(--ink);border:1px solid var(--pri);border-radius:99px;padding:8px 12px 8px 18px;box-shadow:0 10px 30px rgba(15,43,61,.22);font-size:.88rem;font-variant-numeric:tabular-nums}#zpsum[hidden]{display:none}
+.zprev{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}#zptoday{margin-bottom:14px}#zptoday h3 .sp{flex:1}#zptoday .lnk{font-weight:600}
+.zpdlg{border:1px solid var(--line);border-radius:14px;padding:0;background:var(--card);color:var(--ink);width:min(620px,94vw);max-height:86vh;box-shadow:0 24px 70px rgba(15,43,61,.35)}.zpdlg::backdrop{background:rgba(15,23,42,.5)}.zpdlg header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--card);z-index:3}.zpdlg header b{overflow-wrap:anywhere}.zpb{padding:12px 16px}.zpdlg.big{width:94vw;height:92vh;max-height:92vh}.zpdlg.big .zpb{padding:0;height:calc(100% - 58px)}.zpdlg iframe{width:100%;height:100%;border:0}.zpdlg input[type=checkbox]{width:18px;height:18px}
+.zppdf{cursor:pointer}.zppdf:hover{border-color:var(--pri)}#zptf{margin-left:auto;position:relative;z-index:1}
+#zpbar{display:flex;align-items:center;gap:10px;width:200px;height:6px;border-radius:6px;background:var(--line);position:relative;margin-left:12px}#zpbar[hidden]{display:none}#zpbar i{position:absolute;inset:0 auto 0 0;border-radius:6px;background:var(--pri)}#zpbar span{position:absolute;top:10px;left:0;font-size:.74rem;white-space:nowrap}
+@media print{.gdf,#zpsum,.zprev button,#zpview{display:none!important}body.zpprint .top,body.zpprint #side,body.zpprint .hero2,body.zpprint #gdtask,body.zpprint #kpmail,body.zpprint #kpbar,body.zpprint .gdall,body.zpprint .pltop,body.zpprint #panel button.btn{display:none!important}body.zpprint .shell{display:block}body.zpprint main{padding:0;zoom:1}body.zpprint .scroll{overflow:visible;border:0}}`; document.head.append(css);
 })();
 
 
@@ -10786,8 +11005,8 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
   /* ---------- global keys (never while typing) ---------- */
   const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   window.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) { if (document.querySelector('.rvm')) return; e.preventDefault(); e.stopImmediatePropagation(); palette(); return; }
-    if (typing(e.target) || e.ctrlKey || e.metaKey || document.querySelector('.plp,.rvm')) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) { if (document.querySelector('.rvm,dialog[open]')) return; e.preventDefault(); e.stopImmediatePropagation(); palette(); return; }
+    if (typing(e.target) || e.ctrlKey || e.metaKey || document.querySelector('.plp,.rvm,dialog[open]')) return;
     if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (e.altKey) return;
     if (e.key === '/') { e.preventDefault(); palette(); }
