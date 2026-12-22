@@ -87,7 +87,7 @@ const DB = {
   },
   async set(k, v) {
     mem[k] = v; const db = await this.open(); if (!db) return;
-    return new Promise(res => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = () => res(); });
+    return new Promise(res => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = t.onabort = () => { if (!DB.warned) { DB.warned = true; toast('This browser could not save your changes (disk full or private window). Export a backup before closing', 'bad'); } res(); }; });
   },
   async all() {
     const db = await this.open(); if (!db) return { ...mem };
@@ -3036,23 +3036,27 @@ function renderChips() {
 async function handleFiles(list) {
   let files = Array.from(list); if (!files.length) return;
   // a .zip (e.g. KLIA 15122026.zip with every day's reports) → the spreadsheets inside are read like dropped files
+  S.left = [];
   if (files.some(f => /\.zip$/i.test(f.name)) && typeof JSZip !== 'undefined') {
     const out = []; for (const f of files) { if (!/\.zip$/i.test(f.name)) { out.push(f); continue; }
-      try { const z = await JSZip.loadAsync(await f.arrayBuffer()); for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.)/.test(p) || !/\.(xlsx|xlsm|xls|csv)$/i.test(p)) continue; out.push(new File([await e.async('blob')], p.split('/').pop())); } }
+      try { const z = await JSZip.loadAsync(await f.arrayBuffer()); for (const [p, e] of Object.entries(z.files)) { if (e.dir || /(^|\/)(__MACOSX|\.)/.test(p) ) continue; if (!/\.(xlsx|xlsm|xls|csv)$/i.test(p) && !((S.tab === 'V' || S.tab === 'J') && /REVENUE.?SHARING.*\.pdf$/i.test(p))) { if (!/Thumbs\.db$|~\$/i.test(p)) S.left.push(p.split('/').pop()); continue; } out.push(new File([await e.async('blob')], p.split('/').pop())); } }
       catch (e) { out.push(f); } }
     files = out; if (!files.length) { toast('No spreadsheet inside the zip', 'bad'); return; }
   }
   await busy('Reading files…', async () => {
     let i = 0, bad = 0; const bt = document.getElementById('busyTxt');
     if (S.tab === 'X' && EXT.customPre) EXT.customPre(files);
+    if (S.canStop) S.canStop(files.length > 1);
     for (const f of files) {
+      if (S.stop) { toast(`Stopped: ${i} of ${files.length} files read. Drop the rest again when you need them`, 'warn'); break; }
       if (bt && files.length > 1) { bt.textContent = `Reading ${++i} of ${files.length} — ${f.name}`; await tick(); }
       const chip = await ingest(f); S.files.push(chip); if (!chip.ok) bad++;
       if (chip.ok && chip.module === 'A') { S.tab = 'A'; S.termTab = chip.term; }
       else if (chip.ok && chip.module === 'B') S.tab = 'B'; else if (chip.ok && chip.module === 'C') S.tab = 'C'; else if (chip.ok && chip.module === 'L') S.tab = 'L'; else if (chip.ok && chip.module === 'K') S.tab = 'K'; else if (chip.ok && chip.module === 'T') S.tab = 'T'; else if (chip.ok && chip.module === 'E') S.tab = 'E'; else if (chip.ok && EXT.render[chip.module]) S.tab = chip.module;
       if (!chip.ok && bad <= 3) toast(`${f.name}: ${chip.note || 'not recognised'}`, 'bad');   // the rest are counted in the summary toast
     }
-    if (files.length > 1) toast(`${files.length - bad} of ${files.length} files read${bad ? ` · ${bad} not recognised` : ''}`, bad ? 'warn' : 'ok');
+    const stopped = S.stop; if (S.canStop) S.canStop(false);
+    if (files.length > 1 && !stopped) toast(`${files.length - bad} of ${files.length} files read${bad ? ` · ${bad} not recognised` : ''}`, bad ? 'warn' : 'ok');
   });
   renderAll();
 }
@@ -3378,7 +3382,12 @@ async function loadState() {
   DEF_SETK.ops.forEach(d => { const o = S.setK.ops.find(o => o.code === d.code); if (o && o.aka == null && d.aka) o.aka = d.aka; });
   DEF_SETK.ops.forEach(d => { if (!S.setK.ops.some(o => o.code === d.code)) S.setK.ops.push(JSON.parse(JSON.stringify(d))); });
 }
-(async function boot() { await tick(); await loadState(); for (const f of EXT.load) await f(); renderAll(); document.body.classList.remove('boot'); })();
+(async function boot() {
+  await tick(); const bad = [], run = async f => { try { await f(); } catch (e) { console.error(e); bad.push(e.message || String(e)); } };
+  await run(loadState); for (const f of EXT.load) await run(f); await run(async () => renderAll()); document.body.classList.remove('boot');
+  // one damaged saved setting must not leave a blank page
+  if (bad.length) toast('Part of your saved data could not be opened: ' + bad[0] + '. Export a backup, then report this with Feedback', 'bad');
+})();
 
 
 /* ===== ext: cashbook.js ===== */
@@ -7428,7 +7437,24 @@ function rcTables(g, file) {
   return out;
 }
 /* ---------- PDF → tables (PDFs a system printed: the text is taken as it is, nothing is guessed from a picture) ---------- */
-// shortcut: fonts stored as glyph numbers (Microsoft Print to PDF) are not decoded, add pdf.js when such files matter
+// fonts stored as glyph numbers (printed from Chrome, Microsoft Print to PDF): the PDF carries its own glyph → letter list (ToUnicode).
+// → (index of a stream) → {font name: {glyph: letters}} of the page that shows that stream
+async function rcPdfFonts(u8, raw) {
+  const obj = {}, stm = async n => { const o = obj[n]; if (!o || o.s == null) return ''; const lr = /\/Length\s+(\d+)(\s+\d+\s+R)?/.exec(o.d); let len = lr && !lr[2] ? +lr[1] : lr && obj[lr[1]] ? parseInt(obj[lr[1]].d, 10) : 0; if (!len) len = raw.indexOf('endstream', o.s) - o.s; const b = u8.subarray(o.s, o.s + len); return /FlateDecode/.test(o.d) ? rcInflate(b) : ktmLatin(b); };
+  for (const m of raw.matchAll(/(?:^|[\r\n\s])(\d+)\s+0\s+obj\b/g)) { const a = m.index + m[0].length, e = raw.indexOf('endobj', a), q = /stream\r?\n/g; q.lastIndex = a; const s = q.exec(raw), has = s && s.index < (e < 0 ? raw.length : e); obj[m[1]] = { d: raw.slice(a, has ? s.index : e < 0 ? raw.length : e).trim(), s: has ? s.index + s[0].length : null }; }
+  for (const n of Object.keys(obj)) if (/\/Type\s*\/ObjStm/.test(obj[n].d)) { const t = await stm(n), f = +(/\/First\s+(\d+)/.exec(obj[n].d) || [])[1], h = t.slice(0, f).trim().split(/\s+/).map(Number); for (let i = 0; i + 1 < h.length; i += 2) obj[h[i]] = { d: t.slice(f + h[i + 1], i + 3 < h.length ? f + h[i + 3] : undefined).trim(), s: null }; }
+  // value of a key in a dictionary, a reference is followed
+  const get = (d, k) => { const m = new RegExp('/' + k + '(?![A-Za-z0-9])\\s*').exec(d); if (!m) return ''; const t = d.slice(m.index + m[0].length), q = /^(\d+)\s+0\s+R/.exec(t); if (q) return (obj[q[1]] || { d: '' }).d; if (!t.startsWith('<<')) return t; let l = 0; for (const x of t.matchAll(/<<|>>/g)) { l += x[0] === '<<' ? 1 : -1; if (!l) return t.slice(0, x.index + 2); } return t; };
+  const u16 = h => { let o = ''; for (let i = 0; i + 3 < h.length; i += 4) o += String.fromCharCode(parseInt(h.substr(i, 4), 16)); return o; }, maps = {}, by = {};
+  const cmap = async n => { const M = {}, t = await stm(n), hx = x => x.replace(/\s/g, '');
+    for (const b of t.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) for (const x of b[1].matchAll(/<([^>]*)>\s*<([^>]*)>/g)) M[parseInt(x[1], 16)] = u16(hx(x[2]));
+    for (const b of t.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) for (const x of b[1].matchAll(/<([^>]*)>\s*<([^>]*)>\s*(?:<([^>]*)>|\[([^\]]*)\])/g)) { const a = parseInt(x[1], 16), z = Math.min(parseInt(x[2], 16), a + 65535), L = x[4] != null ? [...x[4].matchAll(/<([^>]*)>/g)].map(q => u16(hx(q[1]))) : null, s = L ? '' : u16(hx(x[3])); for (let c = a; c <= z; c++) M[c] = L ? L[c - a] : s.slice(0, -1) + String.fromCharCode(s.charCodeAt(s.length - 1) + c - a); }
+    return M; };
+  for (const n of Object.keys(obj)) { const d = obj[n].d; if (!/\/Type\s*\/Page(?![a-zA-Z])/.test(d)) continue; let r = '', p = d, g = 0; while (!(r = get(p, 'Resources')) && (p = get(p, 'Parent')) && g++ < 20); const F = {};
+    for (const [, k, id] of get(r, 'Font').matchAll(/\/([^\s\/<>\[\]]+)\s+(\d+)\s+0\s+R/g)) { const fd = (obj[id] || { d: '' }).d, tu = /\/ToUnicode\s+(\d+)\s+0\s+R/.exec(fd); if (/\/Subtype\s*\/Type0/.test(fd)) F[k] = tu ? maps[tu[1]] = maps[tu[1]] || await cmap(tu[1]) : {}; }
+    const c = /\/Contents\s*(?:\[([^\]]*)\]|(\d+\s+0\s+R))/.exec(d); let ids = c ? (c[1] || c[2]).match(/\d+(?=\s+0\s+R)/g) || [] : []; if (ids.length === 1 && obj[ids[0]] && obj[ids[0]].s == null) ids = obj[ids[0]].d.match(/\d+(?=\s+0\s+R)/g) || []; ids.forEach(i => { if (obj[i] && obj[i].s != null) by[obj[i].s] = F; }); }
+  return by;
+}
 const rcPdfW = (t, z) => { let w = 0; for (const c of t) w += /[ .,:;'|!()\-\/iljtfI]/.test(c) ? 0.3 : /[A-Z%&]/.test(c) ? 0.69 : /[mw@]/.test(c) ? 0.8 : 0.54; return w * z; };
 // the whole stream or an error: a page cut short must never pass as a complete one. Raw deflate (header skipped): Reporting Services
 // declares an 8 KB window but uses 32 KB, so a reader that believes the header stops after the first 16 KB
@@ -7437,7 +7463,7 @@ async function rcInflate(u8) {
   for (; ;) { const x = await q.read(); if (x.done) break; out.push(ktmLatin(x.value)); } return out.join('');
 }
 async function rcPdfPages(buf) {
-  const u8 = new Uint8Array(buf), raw = ktmLatin(u8), pages = [], re = /(?:^|[^d])stream\r?\n/g; let m, lost = 0, cut = 0;
+  const u8 = new Uint8Array(buf), raw = ktmLatin(u8), pages = [], re = /(?:^|[^d])stream\r?\n/g; let m, lost = 0, cut = 0, ocr = 0, fonts = null;
   if (/\/Encrypt\s+\d+ \d+ R/.test(raw)) throw new Error('PDF is password protected');
   while ((m = re.exec(raw))) {
     const s = m.index + m[0].length, e = raw.indexOf('endstream', s); if (e < 0) break; re.lastIndex = e;
@@ -7448,25 +7474,28 @@ async function rcPdfPages(buf) {
     // strings are whole tokens, so text such as (NET AMT) is never taken for the ET operator
     const tok = /\((?:\\[\s\S]|[^\\()]|\((?:\\[\s\S]|[^\\()])*\))*\)|<[0-9A-Fa-f\s]*>|\[|\]|\/[^\s\/\[\]()<>]+|-?\d*\.?\d+|[A-Za-z'"*]+/g, L = [];
     let st = [], k, z = 1, lead = 0, T = [1, 0, 0, 1, 0, 0], C = [1, 0, 0, 1, 0, 0], Q = []; const mul = (p, q) => [p[0] * q[0] + p[1] * q[2], p[0] * q[1] + p[1] * q[3], p[2] * q[0] + p[3] * q[2], p[2] * q[1] + p[3] * q[3], p[4] * q[0] + p[5] * q[2] + q[4], p[4] * q[1] + p[5] * q[3] + q[5]];
-    const put = t => { if (/[\x00-\x08\x0e-\x1f]/.test(t)) { lost++; return; } if (!t.trim()) return; const M = mul(T, C), u = Math.hypot(M[0], M[1]) || 1, cx = M[0] / u, sx = M[1] / u, h = Math.abs(z) * u || 8;
+    if (!fonts) fonts = /\/Type0\b|\/ObjStm\b/.test(raw) ? await rcPdfFonts(u8, raw) : {};
+    const F = fonts[s] || {}; let fm = null, tr = 0;
+    const put = t => { if (tr === 3) { ocr++; return; } /* invisible letters a scanner app guessed from the picture (6,755.0O) */ if (/[\x00-\x08\x0e-\x1f]/.test(t)) { lost++; return; } if (!t.trim()) return; const M = mul(T, C), u = Math.hypot(M[0], M[1]) || 1, cx = M[0] / u, sx = M[1] / u, h = Math.abs(z) * u || 8;
       // position along and across the reading direction, so a page stored sideways reads like any other
       const x = M[4] * cx + M[5] * sx + (t.length - t.trimStart().length) * 0.28 * h, y = M[5] * cx - M[4] * sx; t = t.trim(); L.push({ x, y, t, h, e: x + rcPdfW(t, h) }); };
-    const str = q => ktmPdfStr(q.slice(1, -1)), mv = (a, b) => { T = mul([1, 0, 0, 1, a, b], T); };
+    // a glyph without a letter → \x00, so the piece counts as not read and is never shown with a hole in it
+    const str = q => { const hex = q[0] === '<'; let b = hex ? (q.slice(1, -1).replace(/\s/g, '').match(/..?/g) || []).map(h => String.fromCharCode(parseInt(h.padEnd(2, '0'), 16))).join('') : ktmPdfStr(q.slice(1, -1)); if (!fm) return b; let o = ''; for (let i = 0; i + 1 < b.length; i += 2) o += fm[b.charCodeAt(i) * 256 + b.charCodeAt(i + 1)] || '\x00'; return o; }, mv = (a, b) => { T = mul([1, 0, 0, 1, a, b], T); };
     while ((k = tok.exec(txt))) { const o = k[0];
       if (/^[(<\[\]\/]/.test(o) || /\d$/.test(o)) { st.push(o); continue; }
       const n = st.map(Number), l = n.length;
       if (o === 'q') Q.push([...C]); else if (o === 'Q') C = Q.pop() || C;
       else if (o === 'cm' && l >= 6) C = mul(n.slice(l - 6), C);
-      else if (o === 'BT') T = [1, 0, 0, 1, 0, 0]; else if (o === 'Tf') z = n[l - 1] || z; else if (o === 'TL') lead = n[l - 1];
+      else if (o === 'BT') T = [1, 0, 0, 1, 0, 0]; else if (o === 'Tf') { z = n[l - 1] || z; fm = F[String(st[l - 2] || '').slice(1)] || null; } else if (o === 'Tr') tr = n[l - 1]; else if (o === 'TL') lead = n[l - 1];
       else if (o === 'Td') mv(n[l - 2], n[l - 1]); else if (o === 'TD') { lead = -n[l - 1]; mv(n[l - 2], n[l - 1]); } else if (o === 'T*') mv(0, -lead);
       else if (o === 'Tm' && l >= 6) T = n.slice(l - 6);
-      else if (o === 'Tj' || o === "'") { if (o === "'") mv(0, -lead); const q = st[st.length - 1] || ''; if (q[0] === '(') put(str(q)); else lost++; }
-      else if (o === 'TJ') { if (st.some(q => q[0] === '<')) lost++; else put(st.map(q => q[0] === '(' ? str(q) : +q < -200 ? ' ' : '').join('')); }
+      else if (o === 'Tj' || o === "'") { if (o === "'") mv(0, -lead); const q = st[st.length - 1] || ''; if (/^[(<]/.test(q)) put(str(q)); else lost++; }
+      else if (o === 'TJ') { put(st.map(q => /^[(<]/.test(q) ? str(q) : +q < -200 ? ' ' : '').join('')); }
       st = []; }
     if (L.length) pages.push(L);
   }
-  if (pages.reduce((t, p) => t + p.length, 0) < 10) throw new Error(lost ? 'this PDF stores its text as pictures of letters — use the Excel / CSV export' : 'scanned picture, no text inside — use the Excel / CSV export');
-  pages.cut = cut; return pages;
+  if (pages.reduce((t, p) => t + p.length, 0) < 10) throw new Error(ocr ? 'scanned picture, its text is only guessed by the scanner app — use the Excel / CSV export' : lost ? 'this PDF stores its text as pictures of letters — use the Excel / CSV export' : 'scanned picture, no text inside — use the Excel / CSV export');
+  pages.cut = cut; pages.lost = lost; return pages;
 }
 // lines → header + rows by position; every "Total" line printed in the PDF is checked against the rows read
 async function rcPdf(buf, name) {
@@ -7494,12 +7523,14 @@ async function rcPdf(buf, name) {
     const seen = {}, head = col.map((c, k) => { const t = c.h.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')').replace(/\s+/g, ' ').trim() || `Col ${k + 1}`; seen[t] = (seen[t] || 0) + 1; return seen[t] > 1 ? `${t} ${seen[t]}` : t; });
     const cells = L => { const v = col.map(() => ''); L.forEach(i => { const k = at(i); v[k] = v[k] ? v[k] + ' ' + i.t : i.t; }); return v; };
     const keys = [...new Set(D.flatMap(r => Object.keys(r.info)))].filter(k => new Set(D.map(r => r.info[k]).filter(Boolean)).size > 1 && !head.includes(k)), sum = L => col.map((_, k) => L.reduce((t, v) => t + (money(v[k]) ? cents(v[k]) : 0), 0));
-    let seg = [], all = [];
+    let seg = [], all = [], solid = null, box = 0;
     const g = [[...head, ...keys, 'PDF page']];
     rows.forEach(r => { const v = cells([...r.L, ...(r.more || [])]);
       const M = v.map((t, k) => [t, k]).filter(([t]) => money(t)), ok = S => M.length && M.every(([t, k]) => cents(t) === S[k]), agree = seg.length && ok(sum(seg)) || all.length && ok(sum(all));
       // "Total Collection By …" and the like are calculations, only a plain Total must be the sum; a totals line printed without the word is not a row
-      if (r.tot || agree && r.L.every(i => /^[\d,.()-]+$/.test(i.t))) { if (agree) chk++; else if (r.L.some(i => /^((sub|grand)\s*)?total\s*:?$/i.test(i.t))) bad.push(r.L.map(i => i.t).join(' ')); seg = []; return; }
+      if (r.tot || agree && r.L.every(i => /^[\d,.()-]+$/.test(i.t))) { if (agree) { chk++; if (ok(sum(all))) solid = col.map((_, k) => k).filter(k => all.every(q => q[k])); } else if (r.L.some(i => /^((sub|grand)\s*)?total\s*:?$/i.test(i.t))) bad.push(r.L.map(i => i.t).join(' ')); seg = []; return; }
+      // a summary box printed under the total (cashier, balance, credit sales) is not a row: it lacks columns that every row above has
+      if (solid && solid.some(k => !v[k])) { box++; return; }
       seg.push(v); all.push(v); g.push([...v.map(t => money(t) ? cents(t) / 100 : t), ...keys.map(k => r.info[k] || ''), r.pg]); });
     out.push(...rcTables(g, name).map(t => ({ ...t, sheet: `PDF table ${out.length + 1}` })));
   });
@@ -9525,6 +9556,12 @@ thead{display:table-header-group}tr{break-inside:avoid}
       catch (e) { toast('Could not write to the folder — downloaded instead', 'warn'); raw(name, blob); }
     })();
   };
+  // files written to the output folder in the last days (3 levels deep, Backup left out)
+  window.tlFind = async days => {
+    if (!await perm(true)) { toast('Choose the output folder first (button at the top right)', 'warn'); return []; }
+    const out = [], min = Date.now() - days * 864e5, walk = async (d, lv) => { for await (const h of d.values()) { if (h.kind === 'directory') { if (lv < 3 && h.name !== 'Backup') await walk(h, lv + 1); } else if (!/^~\$/.test(h.name)) { const f = await h.getFile(); if (f.lastModified >= min) out.push(f); } } };
+    await walk(TL.dir, 1); return out.sort((a, b) => b.lastModified - a.lastModified).filter((f, i, L) => L.findIndex(x => x.name === f.name) === i);
+  };
   async function backupNow(quiet) {
     if (!await perm(!quiet)) { if (!quiet) toast('No folder access — choose the output folder first', 'warn'); return; }
     await writeTo(TL.dir, `Backup/settlement-engine-backup-${today()}.json`, new Blob([await bkDump()], { type: 'application/json' }));
@@ -9650,7 +9687,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.57';
+const SE_VER = 'v1.58';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
@@ -9748,7 +9785,12 @@ document.addEventListener('change', async e => {
     t.value = '';
   }
   if (t.dataset.act === 'tlimp' && t.files[0]) {
-    try { const o = JSON.parse(await t.files[0].text()); for (const [k, v] of Object.entries(o)) if (v != null) await DB.set(k, v); await loadState(); for (const f of EXT.load) await f(); toast('Templates & settings imported'); renderAll(); } catch (err) { toast('Invalid JSON file', 'bad'); }
+    try { const o = JSON.parse(await t.files[0].text()), NM = { tplOverrides: 'Templates', setK: 'KLIA settings', setT: 'TBS settings', setB: 'Prolintas settings', setC: 'Ferry settings', setE: 'Email merge settings', projects: 'Projects', cfg: 'General settings', customProjects: 'Custom projects' }, ch = [];
+      for (const k of Object.keys(NM)) if (o[k] != null && JSON.stringify(o[k]) !== JSON.stringify(await DB.get(k, null))) ch.push(k);
+      if (!ch.length) { toast(Object.keys(NM).some(k => k in o) ? 'Nothing to change: this PC already has the same settings' : 'This is not a templates & settings file', 'warn'); t.value = ''; return; }
+      if (!confirm(`These settings on this PC will be replaced:\n\n${ch.map(k => '• ' + NM[k]).join('\n')}\n\nA backup of this PC is saved first.`)) { t.value = ''; return; }
+      saveBlobRaw(`settlement-engine-backup-before-import-${new Date().toISOString().slice(0, 10)}.json`, new Blob([await bkDump()], { type: 'application/json' }));
+      for (const k of ch) await DB.set(k, o[k]); await loadState(); for (const f of EXT.load) await f(); toast('Templates & settings imported'); renderAll(); } catch (err) { toast('Invalid JSON file', 'bad'); }
     t.value = '';
   }
 });
@@ -9779,7 +9821,7 @@ document.addEventListener('change', async e => {
       { k: 'J', jv: 'KLIA', name: 'KLIA TQMS', sub: 'JV · month-end', s: 1 }] : []],
     ['col', 'Collection', [...(has('O') ? [{ k: 'O', co: 'QR', name: 'QR NSS', sub: 'RevPay → bank · received · outstanding' }, { k: 'O', co: 'WP', name: 'WavPay', sub: 'WavPay → bank · received · outstanding' }] : []), ...(has('R') ? [{ k: 'R', name: 'Reconcile', sub: 'Any two listings · short · extra · difference' }] : [])]],
     ['mail', 'Email', [
-      ...(has('E') ? [{ k: 'E', et: 'KT', name: 'Kuala Terengganu', sub: 'Daily settlement to operators' }, { k: 'E', et: 'MS', name: 'Melaka Sentral', sub: 'Daily settlement to operators' }] : []),
+      ...(has('E') ? [{ k: 'E', et: 'KT', name: 'Daily Settlement KT', sub: 'Kuala Terengganu · daily settlement to operators' }, { k: 'E', et: 'MS', name: 'Daily Settlement MS', sub: 'Melaka Sentral · daily settlement to operators' }] : []),
       { k: 'Q', mail: 'OPPAY', name: 'Operator Payment KT', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'OPPAYMS', name: 'Operator Payment MS', sub: 'Operator Payment Report' }, { k: 'Q', mail: 'MANKT', name: 'Manual Pick Up KT', sub: 'Monthly manual invoice + trip list' }, { k: 'Q', mail: 'MANMS', name: 'Manual Pick Up MS', sub: 'Monthly manual invoice + trip list' }, { k: 'Q', mail: 'PRO', name: 'Prolintas', sub: 'LKSA · SILK settlement' },
       { k: 'Q', mail: 'KLIA', name: 'KLIA TQMS', sub: 'One email per operator' }, { k: 'Q', mail: 'KTMB', name: 'KTMB', sub: 'ETS & Komuter revenue sharing' },
       { k: 'Q', mail: 'FERRY', name: 'Mersing · Tanjung Gemok', sub: 'Settlement statement' }, { k: 'Q', mail: 'CASH', name: 'Cashless · SBST & MY30', sub: 'Weekly sales report, one per operator' },
@@ -9798,7 +9840,7 @@ document.addEventListener('change', async e => {
 
   renderTabs = function () {
     if (S.tab === 'A' && !terms().includes(S.termTab)) S.termTab = terms()[0];
-    const G = items(), actG = (G.find(x => x[2].some(isOn)) || [])[0], open = openG === null ? actG : openG;
+    const G = items(), actG = (G.find(x => x[2].some(isOn)) || [])[0], open = openG === null ? (actG === 'home' ? 'set' : actG) : openG;
     // one group open at a time: the group of the page you are on, or the one you clicked
     $('#tabs').innerHTML = G.map(([id, g, list]) => { if (!list.length) return ''; if (!g) return `<div class="gbody top1">` + list.map(it => `<button class="${isOn(it) ? 'on' : ''} home" ${attrs(it)} title="${esc(it.sub)}"><span class="tn">${esc(it.name)}</span></button>`).join('') + '</div>';
       const cl = id !== open, n = list.reduce((s, it) => s + count(it), 0);
@@ -9819,7 +9861,7 @@ document.addEventListener('change', async e => {
   // sidebar click: choose the terminal / voucher group / email set before the tab handler renders
   document.addEventListener('click', e => {
     const g = e.target.closest('#tabs [data-ui="grp"]');
-    if (g) { const id = g.dataset.g, now = openG === null ? (items().find(x => x[2].some(isOn)) || [])[0] : openG; openG = now === id ? '' : id; renderTabs(); return; }
+    if (g) { const id = g.dataset.g, now = openG === null ? ((items().find(x => x[2].some(isOn)) || [])[0] || '').replace('home', 'set') : openG; openG = now === id ? '' : id; renderTabs(); return; }
     const b = e.target.closest('#tabs button[data-act="tab"]');
     if (b) { openG = null; if (b.dataset.term) S.termTab = b.dataset.term; if (b.dataset.pv && typeof PV !== 'undefined') PV.sel = b.dataset.pv; if (b.dataset.jv && typeof JV !== 'undefined') JV.sel = b.dataset.jv; if (b.dataset.et) S.eTerm = b.dataset.et; if (b.dataset.mail) S.qMail = b.dataset.mail; if (b.dataset.co && typeof QW !== 'undefined') QW.co = b.dataset.co; }
     const c = e.target.closest('[data-ui="chipsall"]'); if (c) { S.chipsAll = !S.chipsAll; renderChips(); }
@@ -9916,17 +9958,16 @@ document.addEventListener('change', async e => {
     const kpi = (lbl, val, sub, sel, cls = '') => `<button class="kpi ${cls}" ${sel ? `data-go='${sel}'` : 'disabled'}><small>${lbl}</small><b>${val}</b><span>${sub}</span></button>`;
     const step = (n, t, sub, sel, done) => `<button class="step${done ? ' done' : ''}" data-go='${sel}'><i>${done ? '✓' : n}</i><div><b>${t}</b><span>${sub}</span></div></button>`;
     panel().innerHTML = `
-    <section class="hero2"><div><small>${esc(day)}</small><h1>Settlement overview</h1><p>Drop today's files anywhere on this page — each one goes to its project, voucher or email by itself.</p><button class="hb" data-pick>Choose files</button></div>
-      <div class="flow">${step(1, 'Settlement', `${X.files.length} file${X.files.length === 1 ? '' : 's'} loaded`, '[data-v="A"]', X.files.length > 0)}<em>→</em>${step(2, 'Payment vouchers', X.pv.length ? `${X.pv.length} ready · ${money(pvTot)}` : 'AutoCount Import CashBook', '[data-v="V"][data-pv="ALL"]', X.pv.length > 0)}<em>→</em>${step(3, 'Email operators', mailOps ? `${mailOps} email${mailOps > 1 ? 's' : ''} ready` : 'Outlook, from finance', '[data-v="Q"][data-mail="CASH"]', mailOps > 0)}</div></section>
-    <div class="kpis">
+    <section class="hero2"><div><small>${esc(day)}</small><h1>Drop today's files here</h1><button class="hb" data-pick>Choose files</button></div>
+      ${X.files.length || X.pv.length || mailOps ? `<div class="flow">${step(1, 'Settlement', `${X.files.length} file${X.files.length === 1 ? '' : 's'} loaded`, '[data-v="A"]', X.files.length > 0)}<em>→</em>${step(2, 'Payment vouchers', X.pv.length ? `${X.pv.length} ready · ${money(pvTot)}` : 'AutoCount Import CashBook', '[data-v="V"][data-pv="ALL"]', X.pv.length > 0)}<em>→</em>${step(3, 'Email operators', mailOps ? `${mailOps} email${mailOps > 1 ? 's' : ''} ready` : 'Outlook, from finance', '[data-v="Q"][data-mail="CASH"]', mailOps > 0)}</div>` : ''}</section>
+    ${X.files.length || X.pv.length || mailOps ? `<div class="kpis">
       ${kpi('Files loaded', X.files.length, X.areas.length ? X.areas.join(' · ') : 'none yet today', '')}
       ${kpi('Payment vouchers', X.pv.length, X.pv.length ? money(pvTot) : 'none yet', '[data-v="V"][data-pv="ALL"]')}
       ${kpi('Emails ready', mailOps, mailOps ? [...new Set(X.mails.map(e => mlT(e.id).name.split(' · ')[0]))].slice(0, 3).join(' · ') : 'drop the reports', '[data-v="Q"][data-mail="CASH"]')}
       ${kpi('Needs attention', X.todo.length, X.todo.length ? 'see the list below' : 'all clear', '', X.todo.length ? 'att' : 'okk')}
-    </div>
+    </div>` : ''}
     <div class="ov2">
       <section class="card"><h3>Needs attention</h3>${X.todo.length ? `<ul class="todo">${X.todo.map(t => `<li class="${t.lvl}"><div><b>${esc(t.t)}</b><span>${esc(t.sub || '')}</span></div>${t.sel ? `<button class="btn sm" data-go='${t.sel}'>Open</button>` : ''}</li>`).join('')}</ul>` : `<div class="allok">✓ Nothing to fix</div>`}</section>
-      <section class="card"><h3>Projects</h3><ul class="plist">${X.projects.map(p => `<li><button data-go='${p.sel}'><i class="${p.n ? 'y' : ''}"></i><span>${esc(p.name)}</span><small>${p.n ? p.n + ' file' + (p.n > 1 ? 's' : '') : '—'}</small></button></li>`).join('')}</ul></section>
     </div>
     ${X.pv.length ? `<section class="card"><h3>Payment vouchers <span class="pill">${X.pv.length}</span></h3><table class="t"><tr><th>Doc No</th><th>Pay To</th><th>Description</th><th class="r">Amount (RM)</th><th>Check</th></tr>${X.pv.slice(0, 12).map(v => `<tr><td>${esc(v.doc || '—')}</td><td>${esc(v.payee || '')}</td><td class="muted">${esc(v.desc || '')}</td><td class="r">${fmtC(v.total)}</td><td>${v.ok ? '<span class="pill okp">matches</span>' : '<span class="pill badp">check</span>'}</td></tr>`).join('')}<tr class="tot"><td colspan="3">Total</td><td class="r">${fmtC(pvTot)}</td><td></td></tr></table></section>` : ''}`;
   };
@@ -9979,7 +10020,7 @@ document.addEventListener('change', async e => {
   .kpi:not([disabled]):hover{border-color:var(--pri);transform:translateY(-1px)}.kpi[disabled]{cursor:default}
   .kpi small{display:block;color:var(--mut);font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;font-weight:600}.kpi b{display:block;font-size:1.9rem;font-weight:650;letter-spacing:-.02em;margin:4px 0 2px;font-variant-numeric:tabular-nums}.kpi span{color:var(--mut);font-size:.82rem}
   .kpi.att b{color:var(--warn)}.kpi.okk b{color:var(--ok)}
-  .ov2{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}.ov2 .card{margin:0 0 16px}
+  .ov2{display:grid;grid-template-columns:1fr;gap:16px}.ov2 .card{margin:0 0 16px}
   .todo{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px}.todo li{display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid var(--line);border-left:4px solid var(--warn);border-radius:10px;padding:10px 12px}
   .todo li.bad{border-left-color:var(--bad)}.todo b{display:block;font-size:.9rem;font-weight:600}.todo span{display:block;color:var(--mut);font-size:.8rem}
   .allok{padding:26px;text-align:center;color:var(--ok);font-weight:600;background:color-mix(in srgb,var(--ok) 7%,var(--card));border-radius:10px;margin-top:8px}
@@ -9989,6 +10030,171 @@ document.addEventListener('change', async e => {
   @media(max-width:1000px){.kpis{grid-template-columns:repeat(2,1fr)}.ov2{grid-template-columns:1fr}}
   @media(max-width:560px){.kpis{grid-template-columns:1fr}.step{min-width:0;flex:1}}`;
   document.head.appendChild(st);
+})();
+
+
+/* ===== ext: zzguide.js ===== */
+/* ====================== GUIDE — why a file was refused · ready bar · search in tables · doc no check · missing files ======================
+   Display only: nothing here changes an amount, a rule or an output file. */
+// real reason a file was not read → {why, fix, rec (Reconcile can read it), mail (belongs to an email)}
+async function gdWhy(file, note) {
+  const buf = await file.arrayBuffer(), u = new Uint8Array(buf.slice(0, 8)), n = file.name;
+  if (!buf.byteLength) return { why: 'The file is empty (0 KB)', fix: 'Download it again' };
+  if (u[0] === 0x25 && u[1] === 0x50) {
+    try { const T = await rcPdf(buf, n), r = T.reduce((t, x) => t + x.rows.length, 0);
+      return r ? { why: `PDF read: ${r} rows — this page has no use for it`, fix: 'Compare it in Reconcile, or attach it to an email', rec: 1, mail: 1 } : { why: 'PDF has text but no table', fix: 'Attach it to an email', mail: 1 };
+    } catch (e) { return { why: 'PDF: ' + e.message.replace(/ — use the Excel.*$/, ''), fix: 'Use the Excel / CSV file of this report, or attach the PDF to an email', mail: 1 }; }
+  }
+  if (u[0] === 0xD0 && u[1] === 0xCF) return { why: 'Old Excel format (.xls), or an Excel file with a password', fix: 'Open it in Excel → Save As → Excel Workbook (.xlsx), without a password' };
+  if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(n)) return { why: 'A picture has no figures to read', fix: 'Attach it to an email', mail: 1 };
+  if (/\.(docx?|pptx?|msg|eml)$/i.test(n)) return { why: 'This type of file is not read', fix: 'Attach it to an email', mail: 1 };
+  if (/\.(xlsx|xlsm|csv|txt)$/i.test(n)) return { why: note || 'Not one of the reports the engine knows', fix: 'Check that it is the original report, not a copied or edited sheet. Any table can still be compared in Reconcile', rec: 1, mail: 1 };
+  return { why: note || 'This type of file is not read', fix: 'Use xlsx, csv or pdf' };
+}
+// doc numbers used twice, already used, or skipping a number. last = {n, yymm, doc} from the AutoCount file
+function gdDocs(docs, last) {
+  const out = [], seen = new Map(), by = {}; docs.filter(Boolean).forEach(d => { seen.set(d, (seen.get(d) || 0) + 1); const m = /^(.*?)(\d+)\/(\d{4})$/.exec(d); if (m) (by[m[1] + '|' + m[3]] = by[m[1] + '|' + m[3]] || []).push(+m[2]); });
+  const dup = [...seen].filter(x => x[1] > 1).map(x => x[0]); if (dup.length) out.push({ level: 'bad', label: `Same number used twice: ${dup.join(', ')}` });
+  Object.entries(by).forEach(([k, L]) => { const [code, yy] = k.split('|'), l = last && last[code]; if (!l || l.yymm !== yy) return; const a = Math.min(...L), p = n => code + String(n).padStart(2, '0') + '/' + yy;
+    if (a <= l.n) out.push({ level: 'bad', label: `${p(a)} is not after the last number in AutoCount (${l.doc})`, detail: `Start with ${p(l.n + 1)}` }); else if (a > l.n + 1) out.push({ level: 'warn', label: `${p(l.n + 1)}${a > l.n + 2 ? ` to ${p(a - 1)}` : ''} skipped`, detail: `Last in AutoCount: ${l.doc}` }); });
+  return out;
+}
+/* what the user wants to do → the sidebar pages that do it; the words also feed the search (Ctrl+K) */
+const GD_TASKS = [
+  ['Settlement', 'A B C K T', 'settlement daily sales report invoice summary raw terminal penyelesaian jualan harian buat'],
+  ['Payment voucher (PV)', 'V', 'pv payment voucher cash book cashbook autocount baucar bayar bayaran pay operator'],
+  ['Journal (JV)', 'J', 'jv journal entry month end autocount jurnal hujung bulan'],
+  ['Email settlement', 'E', 'email mail send daily settlement operator hantar emel'],
+  ['Email report', 'Q', 'email mail send report operator payment statement attachment hantar emel lampiran laporan'],
+  ['Check bank', 'O R', 'bank in statement reconcile compare difference short extra qr wavpay semak banding beza penyata duit masuk'],
+  ['Others', 'M X', 'merchant statement sbst octo penyata bulanan custom combine merge excel gabung cantum fail'],
+  ['Settings', 'SET', 'settings contacts signature accounts codes rules ledger undersales backup tetapan alamat akaun baki']
+];
+const gdTask = (v, set) => GD_TASKS.find(t => t[1].split(' ').includes(set || /^[PL]$/.test(v) ? 'SET' : v));
+const GD_PLACE = [[/terengganu/i, 'kt ktbt'], [/melaka/i, 'ms melaka sentral'], [/prolintas/i, 'silk lksa highway tol'], [/mersing|ferry/i, 'ferry feri mersing tanjung gemok tg'], [/klia/i, 'klia tqms airport'], [/ktm/i, 'ktm ets komuter train']];
+function gdWords(v, set, name) { const t = gdTask(v, set); return [t ? t[0] + ' ' + t[2] : '', ...GD_PLACE.filter(p => p[0].test(name)).map(p => p[1])].join(' ').toLowerCase(); }
+// every typed word must be there; a word start counts more than the middle of a word
+function gdHit(q, hay) { const w = q.toLowerCase().split(/\s+/).filter(Boolean), h = ' ' + hay.toLowerCase().replace(/[^a-z0-9&]+/g, ' '); let s = 0; for (const x of w) { if (h.includes(' ' + x + ' ')) s += 40; else if (h.includes(' ' + x)) s += 30; else if (x.length > 2 && h.includes(x)) s += 10; else return 0; } return w.length ? s / w.length : 0; }
+(function () {
+  if (typeof HTMLElement === 'undefined') return;
+  const panelEl = document.getElementById('panel'), chips = document.getElementById('chips');
+
+  /* ---------- 1 · files not read ---------- */
+  const box = document.createElement('div'); box.id = 'gdbad'; chips.after(box);
+  const _in = ingest; ingest = async function (file) { const c = await _in(file); if (c && !c.ok) { try { c.gd = await gdWhy(file, c.note); c.file = file; c.note = c.gd.why; } catch (e) { } } return c; };
+  const _rc = renderChips; renderChips = function () {
+    _rc(); const B = (S.files || []).map((f, i) => ({ f, i })).filter(x => !x.f.ok && x.f.gd), left = S.left || [];
+    box.innerHTML = (B.length ? `<section class="card gdb"><h3>${B.length} file${B.length > 1 ? 's' : ''} not read</h3><ul>${B.slice(0, 12).map(({ f, i }) => `<li><div><b>${esc(f.name)}</b><span>${esc(f.gd.why)}. ${esc(f.gd.fix)}.</span></div>${f.gd.rec ? `<button class="btn sm" data-gd="rec" data-i="${i}">Open in Reconcile</button>` : ''}${f.gd.mail ? `<button class="btn sm" data-gd="mail" data-i="${i}">Attach to an email</button>` : ''}<button class="btn sm" data-act="rmchip" data-v="${i}">Remove</button></li>`).join('')}</ul>${B.length > 12 ? `<p class="muted">and ${B.length - 12} more</p>` : ''}</section>` : '')
+      + (left.length ? `<section class="card gdb"><h3>${left.length} file${left.length > 1 ? 's' : ''} inside the zip left out</h3><p class="muted">${esc(left.slice(0, 8).join(' · '))}${left.length > 8 ? ` · +${left.length - 8} more` : ''}</p><p class="muted">Only Excel and CSV files are taken from a zip here. To send these files, drop the zip on the Email page.</p><button class="btn sm" data-gd="left">OK</button></section>` : '');
+  };
+  box.addEventListener('click', async e => {
+    const b = e.target.closest('[data-gd]'); if (!b) return; if (b.dataset.gd === 'left') { S.left = []; return renderChips(); }
+    const f = S.files[+b.dataset.i]; if (!f) return; S.files.splice(+b.dataset.i, 1);
+    if (b.dataset.gd === 'rec') { S.tab = 'R'; await rcPoolAdd([f.file]); renderAll(); }
+    else { S.tab = 'Q'; const r = mlRoute(f.name) || {}, pg = r.id && Object.keys(ML_PAGES).find(p => ML_PAGES[p].includes(r.id)); if (pg) S.qMail = pg; renderAll(); await mlAddFiles([f.file]); renderAll(); toast('Attached. Check that it is on the right email', 'warn'); }
+  });
+
+  /* ---------- 2 · what files does this page take ---------- */
+  const TAKES = {
+    A: 'Sales report, settlement report and invoice of the terminal (xlsx, csv), the undersales ledger, or a zip of them', B: 'Prolintas transaction report with sheets Summary and Detail (xlsx), one per day and site', C: 'Ferry report with sheets Online and Agent (xlsx) and the ferry undersales tracker',
+    K: 'TQMS OperatorSettlementDetails, Inbound, Summary and ALM Integration reports (xlsx or zip) and the loan schedule', T: 'TBS online export with sheets ticket and booking (xlsx)', V: 'Finished settlement files (KT, MS, Prolintas, KLIA), KTM RevenueSharing PDF, Fiuu files, and your Import CashBook file for the last numbers',
+    J: 'The same finished settlement files as Import Cashbook', E: 'Completed DAILY SETTLEMENT files of KT and MS, and the email directory', M: 'Transaction files of the month (xlsx, csv or zip)', R: 'Any two lists: xlsx, csv, zip, or a PDF printed by a system (not a scan)', O: 'QR NSS and WavPay statements, bank statement, KTMB TCT file', X: 'The files you set in the project', Q: 'Finished settlement files, reports, debit advice and PDF. Each goes to its email by its name; a zip is opened'
+  };
+  const take = document.createElement('details'); take.id = 'gdtake'; document.getElementById('drop').after(take);
+
+  /* ---------- 3 · bar at the bottom: ready or not, go to the problem, the main button, next step ---------- */
+  const bar = document.createElement('div'); bar.id = 'gdbar'; bar.hidden = true; panelEl.after(bar);
+  const NEXT = { A: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], B: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], C: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], K: ['Payment vouchers', '[data-v="V"][data-pv="ALL"]'], V: ['Import JV', '[data-v="J"]'], J: ['Emails', '[data-v="Q"]'] };
+  let P = [], pi = -1, main = null, io = null;
+  function drawBar() {
+    if (io) io.disconnect(); bar.hidden = true; main = null; pi = -1;
+    if (!NEXT[S.tab]) return;
+    main = [...panelEl.querySelectorAll('button.btn.pri')].find(b => !b.classList.contains('sm') && b.textContent.trim()); if (!main) return;
+    P = [...panelEl.querySelectorAll('ul.checks li.bad, .stat.bad, .pvtot .bad, .pvl td.miss')]; const W = panelEl.querySelectorAll('ul.checks li.warn, .pill.warnp'), nx = NEXT[S.tab];
+    bar.className = P.length ? 'no' : 'yes';
+    bar.innerHTML = `<b>${P.length ? `✕ Not ready · ${P.length} to fix` : W.length ? `⚠ Ready · ${W.length} to check` : '✓ Ready'}</b>${P.length || W.length ? `<button class="btn sm" data-gb="go">Show ${P.length ? 'problem' : 'warning'}</button>` : ''}<span class="sp"></span><button class="btn sm" data-gb="next">Next: ${nx[0]} →</button><button class="btn sm pri" data-gb="main"${main.disabled ? ' disabled' : ''}>${esc(main.textContent.trim().slice(0, 48))}</button>`;
+    if (!P.length) P = [...W];
+    io = new IntersectionObserver(x => { bar.hidden = x[0].isIntersecting && !P.length; }); io.observe(main);
+  }
+  bar.addEventListener('click', e => { const a = (e.target.closest('[data-gb]') || { dataset: {} }).dataset.gb;
+    if (a === 'main' && main) main.click(); else if (a === 'next') { const b = document.querySelector(`#tabs button[data-act="tab"]${NEXT[S.tab][1]}`); if (b) b.click(); }
+    else if (a === 'go' && P.length) { const el = P[pi = (pi + 1) % P.length]; for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true; el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('gdhit'); setTimeout(() => el.classList.remove('gdhit'), 1800); } });
+
+  /* ---------- 4 · search and "Problems only" on long tables ---------- */
+  const Q = {}, PROB = '.badp,.warnp,.miss,td.bad,td.warn';
+  function drawFind() {
+    [...panelEl.querySelectorAll('table')].forEach((t, i) => {
+      const R = [...t.rows]; if (R.length < 25 || R.length > 4000 || t.closest('.card,.pvc,section,#panel').querySelector('input[type=search],.search,.gdf') || t.closest('.ebar')) return;
+      const body = R.filter(r => !r.querySelector('th') && !r.classList.contains('tot') && !r.closest('tfoot')), key = S.tab + '|' + i, st = Q[key] = Q[key] || { q: '', p: false }, isP = r => r.matches('.bad,.warn') || r.querySelector(PROB), hasP = body.some(isP);
+      if (body.some(r => [...r.cells].some(c => c.rowSpan > 1))) return;   // merged rows cannot be hidden one by one
+      const d = document.createElement('div'); d.className = 'gdf'; d.innerHTML = `<input class="in" type="search" placeholder="Search in this table" aria-label="Search in this table" value="${esc(st.q)}">${hasP ? `<label><input type="checkbox"${st.p ? ' checked' : ''}> Problems only</label>` : ''}<span class="muted"></span>`;
+      const w = t.parentElement.matches('.scroll,.tw,.twrap,.tbl') ? t.parentElement : t; w.before(d);
+      const run = () => { const q = st.q.trim().toLowerCase().split(/\s+/).filter(Boolean); let n = 0; body.forEach(r => { const x = q.length ? (r.textContent + ' ' + [...r.querySelectorAll('input')].map(v => v.value).join(' ')).toLowerCase() : '', ok = q.every(k => x.includes(k)) && !(st.p && hasP && !isP(r)); r.hidden = !ok; n += ok; }); d.lastChild.textContent = n < body.length ? `${n} of ${body.length} rows shown. Totals are for all rows` : ''; };
+      d.addEventListener('input', e => { if (e.target.type === 'checkbox') st.p = e.target.checked; else st.q = e.target.value; run(); }); if (st.q || st.p) run();
+    });
+  }
+
+  /* ---------- 5 · doc numbers on Import Cashbook / Import JV ---------- */
+  function drawDocs() {
+    const V = S.tab === 'V', c = panelEl.querySelector('section.card .actions'); if (!c || !(V && PV.sel !== 'SET' || S.tab === 'J' && JV.sel !== 'SET')) return;
+    const L = gdDocs((V ? pvList() : jvList()).filter(v => !v.off).map(v => v.doc), V ? PV.last : null); if (L.length) c.insertAdjacentHTML('beforebegin', chkHtml(L));
+    if (V) c.closest('section').querySelectorAll('input[data-act="pvds"][data-f="start"]').forEach(i => { const m = /e\.g\. (\d+)/.exec(i.placeholder); if (m && !i.value) i.insertAdjacentHTML('afterend', ` <button class="btn sm" data-gdn="${m[1]}">Use ${m[1]}</button>`); });
+  }
+  panelEl.addEventListener('click', e => { const b = e.target.closest('[data-gdn]'); if (b) { const i = b.previousElementSibling; i.value = b.dataset.gdn; i.dispatchEvent(new Event('change', { bubbles: true })); } });
+
+  /* ---------- 6 · Email: files still missing, looked for in the output folder ---------- */
+  const mails = () => Object.keys(ML_TPL0).flatMap(id => { try { return mlEmails(id).filter(e => e.att.length); } catch (e) { return []; } });
+  function drawMail() {
+    if (S.tab !== 'Q' || !window.tlFind) return; const c = panelEl.querySelector('section.card'), M = mails().filter(e => mlProblems(e).some(p => /^Missing attachment/.test(p)) && ML_PAGES[ML.page || S.qMail] && ML_PAGES[ML.page || S.qMail].includes(e.id));
+    if (c && M.length) c.insertAdjacentHTML('beforeend', `<div class="actions"><button class="btn" data-gdm="find">Look for the ${M.length} missing file${M.length > 1 ? 's' : ''} in the output folder</button></div>`);
+  }
+  panelEl.addEventListener('click', async e => {
+    const a = (e.target.closest('[data-gdm]') || { dataset: {} }).dataset.gdm; if (!a) return;
+    if (a === 'all') { const L = mails(); if (L.length) await mlOpen(L); return; }
+    const need = [], have = new Set(Object.values(ML.att).flat().map(x => x.name));
+    mails().forEach(m => (m.need || []).forEach(([re]) => { const r = new RegExp(re, 'i'); if (!m.att.some(x => r.test(x.name))) need.push({ r, d: new Set(mlDts(m.subject).map(mlDk)) }); }));
+    let F = []; await busy('Looking in the output folder…', async () => { F = await window.tlFind(7); });
+    // a file that carries a date must carry the date of the email
+    const hit = F.filter(f => !have.has(f.name) && need.some(n => n.r.test(f.name) && (d => !d.length || !n.d.size || d.some(x => n.d.has(mlDk(x))))(mlDts(f.name))));
+    if (!hit.length) return toast('No matching file from the last 7 days in the output folder', 'warn');
+    if (confirm(`Attach ${hit.length} file${hit.length > 1 ? 's' : ''}?\n\n` + hit.slice(0, 15).map(f => '• ' + f.name).join('\n') + (hit.length > 15 ? `\n… and ${hit.length - 15} more` : ''))) { await mlAddFiles(hit); renderAll(); }
+  });
+
+  /* ---------- 7 · Overview: make every ready email at once, old backup ---------- */
+  const _h = EXT.render.H; EXT.render.H = function () { _h();
+    const n = mails().length, k = panelEl.querySelector('.kpis'); if (n > 1 && k) k.insertAdjacentHTML('afterend', `<div class="gdall"><span>${n} emails have their files.</span><button class="btn pri" data-gdm="all">${esc(mlModeDef()[1])} × ${n}</button></div>`);
+    DB.get('tlLastBackup', '').then(b => { const d = b ? Math.floor((Date.now() - new Date(b)) / 864e5) : null, ul = panelEl.querySelector('.ov2 .card'); if (S.tab !== 'H' || !ul || d != null && d < 7) return; ul.insertAdjacentHTML('beforeend', `<div class="gdall"><span>${b ? `Last backup was ${d} days ago.` : 'No backup made yet on this PC.'}</span><button class="btn sm" data-act="bkexp">Save a backup</button></div>`); });
+  };
+  document.addEventListener('click', e => { if (e.target.closest('[data-act="bkexp"]')) DB.set('tlLastBackup', new Date().toISOString().slice(0, 10)); });
+
+  /* ---------- 7b · Overview: what do you want to do ---------- */
+  const _h2 = EXT.render.H; EXT.render.H = function () { _h2();
+    const B = [...document.querySelectorAll('#tabs button[data-act="tab"]')].map((b, i) => ({ i, v: b.dataset.v, set: [b.dataset.pv, b.dataset.jv, b.dataset.mail].includes('SET'), n: (b.querySelector('.tn') || b).textContent.trim() })).filter(x => x.v !== 'H');
+    const rows = GD_TASKS.map(t => [t, B.filter(x => gdTask(x.v, x.set) === t)]).filter(x => x[1].length), hero = panelEl.querySelector('.hero2'); if (!hero) return;
+    hero.insertAdjacentHTML('afterend', `<section class="card" id="gdtask"><h3>What do you want to do?</h3>${rows.map(([t, L]) => `<div class="gdt"><b>${esc(t[0])}</b><p>${L.map(x => `<button class="btn sm" data-gdt="${x.i}">${esc(x.n)}</button>`).join('')}</p></div>`).join('')}</section>`);
+  };
+  panelEl.addEventListener('click', e => { const b = e.target.closest('[data-gdt]'), t = b && document.querySelectorAll('#tabs button[data-act="tab"]')[+b.dataset.gdt]; if (t) { t.click(); window.scrollTo(0, 0); } });
+
+  /* ---------- 8 · Cancel while many files are read ---------- */
+  const bz = document.getElementById('busy'), cb = document.createElement('button'); cb.className = 'btn'; cb.textContent = 'Cancel'; cb.hidden = true; bz.append(cb);
+  cb.onclick = () => { S.stop = true; cb.textContent = 'Stopping after this file…'; };
+  S.canStop = on => { S.stop = false; cb.hidden = !on; cb.textContent = 'Cancel'; };
+
+  let last = '';
+  const _ra = renderAll; renderAll = function () { const r = _ra.apply(this, arguments);
+    [drawDocs, drawFind, drawMail, drawBar].forEach(f => { try { f(); } catch (e) { console.error(e); } });
+    const t = TAKES[S.tab]; take.hidden = !t || document.getElementById('drop').classList.contains('hidez'); if (last !== S.tab) { last = S.tab; take.open = false; } take.innerHTML = `<summary>What files does this page take?</summary><p>${esc(t || '')}. PDF: only one printed by a system; a scan or photo has no figures to read.</p>`;
+    return r; };
+
+  const css = document.createElement('style'); css.textContent = `
+.gdb{border-left:4px solid var(--warn,#d97706)}.gdb ul{list-style:none;margin:0;padding:0}.gdb li{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--line)}.gdb li>div{flex:1;min-width:240px}.gdb li span{display:block;color:var(--mut);font-size:.85rem}.gdb li b{overflow-wrap:anywhere}
+#gdtake{margin:8px 0 12px;font-size:.84rem;color:var(--mut)}#gdtake summary{cursor:pointer;width:max-content;max-width:100%}#gdtake p{margin:6px 0 0;max-width:80ch}
+#gdbar{position:sticky;bottom:0;z-index:19;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0;padding:10px 68px 10px 14px;border-radius:12px;background:var(--card);border:1px solid var(--line);box-shadow:0 -6px 22px rgba(15,43,61,.14);font-size:.88rem}#gdbar[hidden]{display:none}#gdbar .sp{flex:1}#gdbar.no b{color:var(--bad,#b42318)}#gdbar.yes b{color:var(--ok,#067647)}
+.gdhit{outline:3px solid var(--pri);outline-offset:3px;border-radius:6px}
+.gdf{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0;font-size:.84rem}.gdf input[type=search]{width:240px;max-width:100%}.gdf label{display:flex;gap:6px;align-items:center}
+.gdall{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:0 0 14px}
+.gdt{display:grid;grid-template-columns:180px 1fr;gap:6px 20px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}.gdt p{display:flex;flex-wrap:wrap;gap:6px;margin:0}@media(max-width:760px){.gdt{grid-template-columns:1fr}}
+#busy .btn{margin-left:14px}@media print{#gdbar,#gdtake,.gdf,#gdbad{display:none!important}}`; document.head.appendChild(css);
 })();
 
 
@@ -10020,7 +10226,7 @@ function kpStatus(subjects, today) {
     const D = subjects.filter(s => r.re.test(s)).flatMap(s => kpDays(s, r.klia)); if (!D.length) return null;
     const have = new Set(D.map(mlDk)), first = new Date(Math.min(...D)), last = new Date(Math.max(...D)), end = r.week ? sun : y, w = mlAdd(kpD(today), r.week ? -35 : -14), miss = [];
     for (let d = first > w ? first : w; d <= end; d = mlAdd(d, 1)) if (!have.has(mlDk(d))) miss.push(d);
-    return { name: r.name, sel: r.sel, last, miss };
+    return { name: r.name, sel: r.sel, last, miss, have };
   }).filter(Boolean);
 }
 // 18/12, 19/12, 20/12 → "18/12 – 20/12"
@@ -10084,13 +10290,15 @@ function kpSpan(L) {
 
   /* ---------- 2 · Overview: days not emailed yet ---------- */
   const _on = mlHelperOn; mlHelperOn = async function () { const ok = await _on(); try { if (ok) localStorage.setItem('se.helper', '1'); } catch (e) { } return ok; };
-  let C = null, at = 0, run = null;
+  let C = null, at = 0, run = null, no = {};
+  EXT.load.push(async () => { no = await DB.get('kpNoSales', {}); });
   const paint = () => {
     const el = document.getElementById('kpmail'); if (!el) return;
     if (!C) { el.innerHTML = `<h3>Emails still to send</h3><p class="muted">${run ? 'Reading Outlook…' : 'Shows the days not emailed yet, from Sent Items and Drafts in Outlook.'}</p>${run ? '' : '<button class="btn sm" data-kpm>Check Outlook</button>'}`; return; }
     if (C.err) { el.innerHTML = `<h3>Emails still to send</h3><p class="muted">${esc(C.err)}</p><button class="btn sm" data-kpm>Check again</button>`; return; }
-    el.innerHTML = `<h3>Emails still to send <button class="btn sm" data-kpm style="float:right">↻ Check again</button></h3><table class="t"><tr><th>Email</th><th>Done up to</th><th>Not emailed yet</th><th></th></tr>${C.rows.map(r => `<tr><td>${esc(r.name)}</td><td>${mlDk(r.last)}</td><td>${r.miss.length ? `<b>${kpSpan(r.miss)}</b>` : '<span class="pill okp">✓ up to date</span>'}</td><td class="r">${r.miss.length ? `<button class="btn sm" data-go='${r.sel}'>Open</button>` : ''}</td></tr>`).join('')}</table>
-      <p class="muted" style="margin:8px 0 0;font-size:.8rem">An email in Drafts counts as done. A day without sales also shows here.</p>`;
+    const D14 = [...Array(14)].map((_, i) => mlAdd(kpD(new Date()), i - 14)), key = (r, d) => r.name + '|' + mlDk(d);
+    el.innerHTML = `<h3>Emails still to send <button class="btn sm" data-kpm style="float:right">↻ Check again</button></h3><div class="kpg"><table class="t"><tr><th>Email</th>${D14.map(d => `<th>${mlDk(d).slice(0, 5)}</th>`).join('')}<th>Still to send</th><th></th></tr>${C.rows.map(r => { const M = r.miss.filter(d => !no[key(r, d)]), ms = new Set(r.miss.map(mlDk)); return `<tr><td>${esc(r.name)}</td>${D14.map(d => { const k = mlDk(d), n = no[key(r, d)]; return `<td>${r.have.has(k) ? '<i class="y" title="Emailed">✓</i>' : ms.has(k) ? `<button class="${n ? 'n' : 'm'}" data-kpn="${esc(key(r, d))}" title="${n ? 'Marked no sales. Click to undo' : 'Not emailed. Click if there were no sales that day'}" aria-label="${k} ${n ? 'no sales' : 'not emailed'}">${n ? '–' : '!'}</button>` : ''}</td>`; }).join('')}<td>${M.length ? `<b>${kpSpan(M)}</b>` : '<span class="pill okp">✓ up to date</span>'}</td><td class="r">${M.length ? `<button class="btn sm" data-go='${r.sel}'>Open</button>` : ''}</td></tr>`; }).join('')}</table></div>
+      <p class="muted" style="margin:8px 0 0;font-size:.8rem">✓ emailed or in Drafts. ! not emailed: click it if there were no sales that day. – no sales.</p>`;
   };
   async function check(force) {
     if (run || (!force && C && Date.now() - at < 60000)) return paint();
@@ -10108,9 +10316,9 @@ function kpSpan(L) {
     // asked by itself only where the helper has answered before, so a PC without it gets no browser permission question
     let known = false; try { known = localStorage.getItem('se.helper') === '1'; } catch (e) { } if (known) check(); else paint();
   };
-  document.addEventListener('click', e => { if (e.target.closest('[data-kpm]')) check(true); });
+  document.addEventListener('click', e => { if (e.target.closest('[data-kpm]')) check(true); const b = e.target.closest('[data-kpn]'); if (b) { const k = b.dataset.kpn; if (no[k]) delete no[k]; else no[k] = 1; DB.set('kpNoSales', no); paint(); } });
   const css = document.createElement('style');
-  css.textContent = `#kpbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border:1px solid var(--pri);border-radius:12px;background:color-mix(in srgb,var(--pri) 8%,var(--card))}#kpbar>div{flex:1;min-width:220px}#kpbar span{display:block;color:var(--mut);font-size:.82rem;overflow-wrap:anywhere}#kpmail{margin-bottom:14px}`;
+  css.textContent = `#kpbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border:1px solid var(--pri);border-radius:12px;background:color-mix(in srgb,var(--pri) 8%,var(--card))}#kpbar>div{flex:1;min-width:220px}#kpbar span{display:block;color:var(--mut);font-size:.82rem;overflow-wrap:anywhere}#kpmail{margin-bottom:14px}.kpg{overflow-x:auto}.kpg th,.kpg td{padding-left:5px;padding-right:5px;white-space:nowrap}.kpg i.y{color:var(--ok,#067647);font-style:normal}.kpg td>button:not(.btn){width:24px;height:24px;border:0;border-radius:6px;font:inherit;font-weight:700;cursor:pointer}.kpg .m{background:color-mix(in srgb,#d92d20 16%,transparent);color:var(--bad,#b42318)}.kpg .n{background:var(--soft,#eef2f6);color:var(--mut)}`;
   document.head.appendChild(css);
 })();
 
@@ -10503,7 +10711,7 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
   const grpIco = g => /settle/i.test(g) ? 'set' : /\bJV\b|journal/i.test(g) ? 'file' : /cash/i.test(g) ? 'cb' : /mail/i.test(g) ? 'mail' : /setting/i.test(g) ? 'settings' : 'home';
   function commands() {
     const recent = LS.get('pl.recent', []);
-    const pg = pages().map(p => ({ id: 'p:' + p.grp + '/' + p.name, t: p.name, s: p.grp + (p.sub ? ' · ' + p.sub : ''), g: 'Pages', ic: grpIco(p.grp), run: () => { p.b.click(); fade(); } }));
+    const pg = pages().map(p => ({ id: 'p:' + p.grp + '/' + p.name, t: p.name, s: p.grp + (p.sub ? ' · ' + p.sub : ''), k: gdWords(p.b.dataset.v, [p.b.dataset.pv, p.b.dataset.jv, p.b.dataset.mail].includes('SET'), p.name), g: 'Pages', ic: grpIco(p.grp), run: () => { p.b.click(); fade(); } }));
     const seen = new Set(), acts = [...document.querySelectorAll('#panel button.btn, #panel button[data-act]')].filter(b => b.offsetParent && !b.disabled && b.innerText.trim() && !b.closest('.chip'))
       .map(b => ({ t: b.innerText.replace(/\s+/g, ' ').replace(/^[⬇⬆✔✉↺📨📋⎘]\s*/u, '').trim(), b })).filter(x => x.t.length > 1 && x.t.length < 70 && !seen.has(x.t) && seen.add(x.t))
       .map(x => ({ id: 'a:' + x.t, t: x.t, s: 'On this page', g: 'Actions on this page', ic: 'act', run: () => { x.b.scrollIntoView({ block: 'center', behavior: 'smooth' }); x.b.click(); } }));
@@ -10534,7 +10742,7 @@ html .hero2 small{font-family:var(--f)!important;font-size:.78rem!important;text
     const inp = el.querySelector('input'), ul = el.querySelector('ul'), all = commands(); let list = [], i = 0;
     const draw = () => {
       const q = inp.value.trim().toLowerCase();
-      list = q ? all.filter(c => c.g !== 'Recent').map(c => ({ c, s: Math.max(score(q, c.t) * 2, score(q, c.t + ' ' + c.s)) })).filter(x => x.s > 0).filter((x, _, A) => !A.some(y => (y.c.t + ' ' + y.c.s).toLowerCase().includes(q)) || (x.c.t + ' ' + x.c.s).toLowerCase().includes(q)).sort((a, b) => b.s - a.s).slice(0, 40).map(x => x.c) : all.slice(0, 80);
+      list = q ? all.filter(c => c.g !== 'Recent').map(c => { const w = gdHit(q, c.t + ' ' + c.s + ' ' + (c.k || '')); return { c, w, s: Math.max(score(q, c.t) * 2, score(q, c.t + ' ' + c.s), w) }; }).filter(x => x.s > 0).filter((x, _, A) => x.w || !A.some(y => y.w)).sort((a, b) => b.s - a.s).slice(0, 40).map(x => x.c) : all.slice(0, 80);
       i = Math.min(i, Math.max(0, list.length - 1)); let g = '';
       ul.innerHTML = list.length ? list.map((c, k) => { const h = !q && c.g !== g ? `<div class="gh">${esc(g = c.g)}</div>` : ''; return h + `<li class="${k === i ? 'on' : ''}" data-k="${k}"><span class="ic">${ico(c.ic || 'go', 15)}</span><span class="tx"><b>${hl(c.t, q)}</b><small>${esc(c.s || '')}</small></span>${k === i ? ico('go', 14) : ''}</li>`; }).join('') : `<div class="none">Nothing matches “${esc(inp.value)}”</div>`;
       const on = ul.querySelector('li.on'); if (on) on.scrollIntoView({ block: 'nearest' });
