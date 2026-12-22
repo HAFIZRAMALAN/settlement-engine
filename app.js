@@ -5074,6 +5074,9 @@ const EM_TPL = { subj: 'Daily Settlement for {TERMINAL} for the date of {DATES}'
   close: 'Kindly notify us of any discrepancy at finance.nssit@gohub.com.my within three (3) working days, after which this settlement will be considered final.' };
 const EM_TL = [['subj', 'Subject'], ['greet', 'Greeting'], ['intro', 'Opening line'], ['paid', 'Line when paid (amount > 0)'], ['zero', 'Line when nothing to pay'], ['owe', 'Line when negative (undersales c/f)'], ['close', 'Closing line']];
 const emT = k => { const t = (S.setE && S.setE.tpl || {})[k]; return t != null && String(t).trim() ? String(t) : EM_TPL[k]; };
+// is this subject the daily settlement of that terminal? (original wording or the edited one)
+const emSubRe = name => new RegExp('^(?:\\[RESEND\\]\\s*)?(?:' + [EM_TPL.subj, emT('subj')].map(t => t.replace(/\s+/g, ' ').trim().split(/(\{(?:TERMINAL|DATES|COMPANY|AMOUNT)\})/).map(x => x === '{TERMINAL}' ? emRx(name) : /^\{[A-Z]+\}$/.test(x) ? '.+?' : emRx(x)).join('')).join('|') + ')', 'i');
+const emRx = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
 // tokens → values; html: text escaped, {TERMINAL}/{COMPANY}/{AMOUNT} bold, emails as links, each line its own paragraph
 function emFill(s, v, html) {
   if (!html) return s.replace(/\{(TERMINAL|DATES|COMPANY|AMOUNT)\}/g, (m, k) => v[k] ?? m);
@@ -5571,6 +5574,8 @@ const ML_PEOPLE0 = [['Muhammad Nurhafiz Mohd Ramalan', 'nurhafiz@gohub.com.my'],
 const ML_FERRY_CC = 'Chong Ling Chien; Yee Hew Fai; Aliff Haiqal Bin Badrul Hisyam; Muhammad Nurhafiz Mohd Ramalan; Kelvin Chew';
 const ML_PRO_BODY = "Dear All,\n\nPlease find attached the settlement for the TOL payment for {DATE}, with the payment advice and detailed report.\n\nThank you.";
 const ML_KLIA_DA = 'Dear Sir/Madam,\n\nPlease find attached the settlement report for {L1}, 12:00 AM to {L2}, 12:00 AM.\n\n{CORP}Kindly notify us of any discrepancy within three (3) working days, after which the settlement will be considered final.\n\nThank you.';
+// Debit Advice not attached (payment still to come): the email must not say it is
+const ML_PRO_NA = "Dear All,\n\nPlease find attached the settlement for the TOL payment for {DATE}, with the detailed report.\n\nThe payment advice will be sent once the payment is processed.\n\nThank you.";
 const ML_KLIA_BANK = 'Dear Sir/Madam,\n\nPlease find attached the settlement report for {L1}, 12:00 AM to {L2}, 12:00 AM.\n\nThe bank will send the payment advice once the payment is processed.\n\n{CORP}Kindly notify us of any discrepancy within three (3) working days, after which the settlement will be considered final.\n\nThank you.';
 // when: day (optional end date → "a - b") · range · days ("a & b") · klia (12am – 12am) · per: one email per operator (kt / cash / klia directory)
 const ML_TPL0 = {
@@ -5592,6 +5597,7 @@ ML_TPL0.OPPAY_MS = { ...ML_TPL0.OPPAY, name: 'Operator Payment Report · MS', te
 const ML_MAN_BODY = 'Dear Sir/Madam,\n\nPlease find attached the invoice and trip list for Manual Pick Up Charges at {TERM} for {MON}.\n\n{INV}\n\nThis amount will be deducted from your Daily Settlement. Any amount not recovered remains payable to NSS IT Solution Sdn Bhd.\n\nKindly notify us of any discrepancy within three (3) working days, after which the invoice will be considered final.\n\nThank you.';
 ML_TPL0.MAN_KT = { name: 'Manual Pick Up Charges · KT', when: 'range', back: 0, per: 'kt', term: 'KT', man: true, to: '', cc: 'Aliff Haiqal Bin Badrul Hisyam; Muhammad Nurhafiz Mohd Ramalan; Muhammad Akramshah Bin Ismail', subject: 'Manual Pick Up Charges – {TERM} – {MON} – {CO}', body: ML_MAN_BODY, sig: 'DEPT', files: 'MANUAL INVOICE KT <MON>.zip + MANUAL TRIP LIST KT <MON>.zip from GoStatement — one email per operator email (KEMB55 + MUSAFIR together)' };
 ML_TPL0.MAN_MS = { ...ML_TPL0.MAN_KT, name: 'Manual Pick Up Charges · MS', term: 'MS', cc: 'Aliff Haiqal Bin Badrul Hisyam; Muhammad Nurhafiz Mohd Ramalan; Wan Mohd Firdaous Bin Wan Ngah', files: 'MANUAL INVOICE MS <MON>.zip + MANUAL TRIP LIST MS <MON>.zip from GoStatement — one email per operator email' };
+["PRO_LKSA", "PRO_SILK"].forEach(k => { ML_TPL0[k].bodyNA = ML_PRO_NA; });
 const ML_PAGES = { OPPAY: ['OPPAY'], OPPAYMS: ['OPPAY_MS'], MANKT: ['MAN_KT'], MANMS: ['MAN_MS'], PRO: ['PRO_LKSA', 'PRO_SILK'], KLIA: ['KLIA'], KTMB: ['KTMB'], FERRY: ['MERSING', 'TG'], CASH: ['CASHLESS', 'SBST'] };
 // operator name in the report file → code in Bus Operators Summary (Bank in template CASHLESS); new ones are asked once and saved
 const ML_ALIAS0 = { 'GOPI': 'GOPI', 'GREEN TRANSIT LINER': 'GTL', 'LEAN HOCK BUS SDN BHD': 'LH', 'LEAN HOCK': 'LH', 'PERAK TRANSIT': 'PT', 'REDOMNI': 'RED OMNI', 'SP BUMI': 'SP BUMI', 'SOUTHERN': 'SOUTHERN OMNI', 'THE WAI THONG OMNIBUS': 'WAI THONG', 'WAWASAN SUTERA': 'WAWASAN', 'YOW HOE BUS': 'YHB', 'KR TRAVEL': 'KR', 'BLUE OMNI': 'BLUE OMNI', 'HUP SOON': 'HUPSOON', 'MUTIARA': 'MUTIARA' };
@@ -5821,16 +5827,18 @@ function mlEmails(id) {
   const R = mlCfg().rcpt;
   return mlEmails0(id).map(e => { const o = R[e.key]; if (!o) return e; return { ...e, to: o.to != null ? mlRcpt(o.to) : e.to, cc: o.cc != null ? mlRcpt(o.cc) : e.cc, rcEd: true }; });
 }
+// files are there but the Debit Advice is not
+const mlNoAdv = (att, need) => att.length > 0 && (need || []).some(([re]) => /debit advice/i.test(re) && !att.some(a => new RegExp(re, 'i').test(a.name)));
 function mlEmails0(id) {
   const t = mlT(id), base = { id, cc: mlRcpt(t.cc), sig: t.sig }, att = ML.att[id] || [];
   if (t.per === 'klia') {
     return mlKops().filter(o => (ML.kon[o.code] != null ? ML.kon[o.code] : (att.length ? att.some(a => a.op === o.code) : o.on))).map(o => {
       const n = +ML.corp[o.code] || 0, V = mlTokens(id, { OP: o.tag, CORP: n > 0 ? `${n} corporate client${n === 1 ? ' is' : 's are'} highlighted in the report for your review.\n\n` : '' });
       const need = [['OPERATOR SETTLEMENT', 'OPERATOR SETTLEMENT REPORT ….xlsx'], ...(o.v === 'DA' ? [['DEBIT ADVICE', `Debit Advice - ${o.tag} ….pdf`]] : [])];
-      return { ...base, key: 'KLIA:' + o.code, op: o.code, title: `${o.tag} · ${o.name}`, to: mlRcpt(o.to), subject: mlFill(t.subject, V), text: mlFill(o.v === 'BANK' ? t.body2 : t.body, V), att: att.filter(a => a.op === o.code), need };
+      return { ...base, key: 'KLIA:' + o.code, op: o.code, title: `${o.tag} · ${o.name}`, to: mlRcpt(o.to), subject: mlFill(t.subject, V), text: mlFill(o.v === 'BANK' || mlNoAdv(att.filter(a => a.op === o.code), need) ? t.body2 : t.body, V), att: att.filter(a => a.op === o.code), need };
     });
   }
-  const V = mlTokens(id), subject = mlFill(t.subject, V), text = mlFill(t.body, V);
+  const V = mlTokens(id), subject = mlFill(t.subject, V), text = mlFill(t.bodyNA && mlNoAdv(att, t.need) ? t.bodyNA : t.body, V);
   if (t.per === 'kt' || t.per === 'cash') {
     if (!att.length) return [];
     const G = new Map();
@@ -5973,12 +5981,12 @@ function mlTwin(e, h) {
   const f = a => a.map(n).sort().join('|'); return e.to.some(r => h.to.includes(n(r.email))) && f(h.att) === f(e.att.map(a => a.name.replace(/[\\/:*?"<>|]/g, ' ')));
 }
 // days a subject covers: "a – b" = every day between, "a, b & c" = those days
-function mlCovers(s) { const d = mlDts(s); if (d.length === 2 && !/[,&]/.test(s.slice(s.search(/\d{1,2}[\/.]/)))) { const out = []; for (let x = d[0]; x <= d[1] && out.length < 62; x = mlAdd(x, 1)) out.push(x); return out; } return d; }
+function mlCovers(s) { const d = mlDts(s); if (d.length === 2 && !/20\d\d\s*[,&]\s*\d/.test(s)) { const out = []; for (let x = d[0]; x <= d[1] && out.length < 62; x = mlAdd(x, 1)) out.push(x); return out; } return d; }
 // daily settlement: days of the last 2 weeks that never went out for this terminal, although earlier days did
 function mlGaps(list, subjects) {
-  const out = [], T = [...new Set(list.filter(e => e.id === 'EMERGE').map(e => (/^Daily Settlement for (.+?) for the date of/.exec(e.subject) || [])[1]).filter(Boolean))];
+  const out = [], em = list.filter(e => e.id === 'EMERGE').map(e => e.subject), T = [...new Set([...Object.values(S.setE.names || {}), ...em.map(x => (/^Daily Settlement for (.+?) for the date of/.exec(x) || [])[1])].filter(Boolean))];
   T.forEach(t => {
-    const pre = `Daily Settlement for ${t} for the date of`, has = s => s.startsWith(pre), now = list.map(e => e.subject).filter(has).flatMap(mlCovers), old = subjects.filter(has).flatMap(mlCovers); if (!old.length || !now.length) return;
+    const re = emSubRe(t), has = s => re.test(s), now = em.filter(has).flatMap(mlCovers), old = subjects.filter(has).flatMap(mlCovers); if (!old.length || !now.length) return;
     const done = new Set([...now, ...old].map(mlDk)), end = new Date(Math.max(...now)), from = new Date(Math.max(Math.min(...old), mlAdd(new Date(Math.min(...now)), -14))), miss = [];
     for (let d = from; d < end; d = mlAdd(d, 1)) if (!done.has(mlDk(d))) miss.push(mlDk(d));
     if (miss.length) out.push(`${t}: ${miss.join(', ')}`);
@@ -6071,6 +6079,9 @@ async function mlKliaRead(a) {
   if (per) { const d1 = md(per[0]), d2 = md(per[1]); if (d1 && d2) { ML.d.KLIA = { a: mlIso(back(d1)), b: mlIso(back(d2)) }; } }
   if (a.op) ML.corp[a.op] = n || '';
 }
+async function mlPick(id, op, fs) {
+  for (const f of fs) { const r = mlRoute(f.name) || {}; const x = { name: f.name, size: f.size, buf: await f.arrayBuffer(), op: r.op || op || (id === 'KLIA' ? ML.kop : '') }; x.pay = await mlFerPay(x); (ML.att[id] = ML.att[id] || []).push(x); }
+}
 async function mlAddFiles(files, quiet) {
   const went = {}, skip = [];
   const curId = () => ML.tsel[ML.page] || (ML_PAGES[ML.page] || [])[0];
@@ -6142,6 +6153,7 @@ function mlTplEditor(id) {
   <label class="mlrow"><span>Subject</span><input class="in" data-act="mltpl" data-id="${id}" data-f="subject" value="${esc(t.subject)}"></label>
   <label class="mlrow"><span>${id === 'KLIA' ? 'Wording<small>debit advice attached (e.g. ALM)</small>' : 'Wording'}</span>${ta('body', 14)}</label>
   ${id === 'KLIA' ? `<label class="mlrow"><span>Wording<small>bank sends the payment advice (e.g. EFX)</small></span>${ta('body2', 14)}</label>` : ''}
+  ${t.bodyNA ? `<label class="mlrow"><span>Wording<small>Debit Advice not attached yet</small></span>${ta('bodyNA', 8)}</label>` : ''}
   ${id === 'SBST' ? `<label class="mlrow"><span>Wawasan subject</span><input class="in" data-act="mltpl" data-id="${id}" data-f="wsubj" value="${esc(t.wsubj || '')}"></label><label class="mlrow"><span>Wawasan wording<small>{DISC} = the sheet list with reasons and amounts from REPORT EMAIL WAWASAN</small></span>${ta('wbody', 10)}</label><label class="mlrow"><span>Wawasan sheets<small>one per line: SHEET | Heading | Reason</small></span>${ta('wsheets', 5)}</label>` : ''}
   <label class="mlrow"><span>Signature</span><select class="in" data-act="mltpl" data-id="${id}" data-f="sig">${Object.keys(sigs).map(k => `<option value="${k}"${k === t.sig ? ' selected' : ''}>${esc((sigs[k].a + (sigs[k].b || '')).replace(/\s+/g, ' '))}</option>`).join('')}</select></label>
   <p class="hint">Blank line = new paragraph. Filled automatically: <code>{DATE}</code> <code>{FROM}</code> <code>{TO}</code> <code>{DATES}</code> (17/11/2026 &amp; 18/11/2026) <code>{DMON}</code> (18 NOV' 2026) <code>{K1}</code> <code>{K2}</code> (18.11.26) <code>{L1}</code> <code>{L2}</code> (18 Nov 2026)${id === 'KLIA' ? ' <code>{OP}</code> (operator tag) <code>{CORP}</code> (corporate-clients sentence, only when the number &gt; 0)' : ''}.</p>
@@ -6270,8 +6282,7 @@ let ML_HF = null;
     const c = mlCfg();
     if (a === 'mlpick') {
       const id = t.dataset.id, op = t.dataset.op, fs = [...t.files]; t.value = '';
-      for (const f of fs) { const r = mlRoute(f.name) || {}; const x = { name: f.name, size: f.size, buf: await f.arrayBuffer(), op: r.op || op || (id === 'KLIA' ? ML.kop : '') }; x.pay = await mlFerPay(x); (ML.att[id] = ML.att[id] || []).push(x); }
-      renderAll(); return;
+      await mlPick(id, op, fs); renderAll(); return;
     }
     if (a === 'mldate') { const id = t.dataset.id; mlDates(id); ML.d[id][t.dataset.k] = t.value; ML.edit = {}; }
     else if (a === 'mltpl') { c.tpl[t.dataset.id] = { ...(c.tpl[t.dataset.id] || {}), [t.dataset.f]: t.value }; ML.edit = {}; await mlSave(); }
@@ -6315,7 +6326,7 @@ let ML_HF = null;
    attachment is missing ("no attachment", "resend"…). Nothing is changed or sent. */
 (function () {
   if (typeof HTMLElement === 'undefined') return;
-  const noFileOk = s => /^daily settlement for /i.test(s);           // KT / MS daily settlement: the statement is the email body
+  const noFileOk = s => /^daily settlement for /i.test(s) || Object.values(S.setE.names || {}).some(n => emSubRe(n).test(s));           // KT / MS daily settlement: the statement is the email body
   function check(m) {
     const f = [];
     if (!m.att.length && !noFileOk(m.subject)) f.push('No attachment');
@@ -9580,7 +9591,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.55';
+const SE_VER = 'v1.56';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
@@ -9610,7 +9621,7 @@ body.dragging::after{content:"Drop files to read them";position:fixed;inset:10px
       const fresh = () => location.replace(location.pathname + '?v=' + m[1]);   // a new URL, so the browser cannot serve its cached copy
       // nothing loaded yet → switch to the new version straight away (once per version, in case the server itself is stale)
       if (m && seN(m[1]) > seN(SE_VER) && !(S.files || []).length && new URLSearchParams(location.search).get('v') !== m[1]) return fresh();
-      if (m && seN(m[1]) > seN(SE_VER)) { const d = document.createElement('div'); d.className = 'upd'; d.innerHTML = `<span>Version <b>${m[1]}</b> is available (you have ${SE_VER}).</span><button data-u="go">Reload</button><button class="x" data-u="x">Later</button>`; document.body.appendChild(d);
+      if (m && seN(m[1]) > seN(SE_VER)) { const d = document.createElement('div'); d.className = 'upd'; d.innerHTML = `<span>Version <b>${m[1]}</b> is available (you have ${SE_VER}). Your files can be opened again after it.</span><button data-u="go">Reload</button><button class="x" data-u="x">Later</button>`; document.body.appendChild(d);
         d.addEventListener('click', e => { const a = e.target.dataset.u; if (a === 'go') fresh(); else if (a === 'x') d.remove(); }); }
     } catch (e) { }
   }
@@ -9789,6 +9800,7 @@ document.addEventListener('change', async e => {
 })();
 /* every <details> fold remembers open / closed (a screen re-draw used to snap it back to its default) */
 (function () {
+  if (typeof HTMLElement === 'undefined') return;            // headless test harness
   let D = {}; try { D = JSON.parse(localStorage.getItem('se.det') || '{}'); } catch (e) { }
   const key = d => { const s = d.querySelector(':scope > summary'); return s ? (S.tab || '') + '|' + s.textContent.replace(/[\d.,]+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 60) : ''; };
   let busy = false;
@@ -9918,6 +9930,129 @@ document.addEventListener('change', async e => {
   @media(max-width:1000px){.kpis{grid-template-columns:repeat(2,1fr)}.ov2{grid-template-columns:1fr}}
   @media(max-width:560px){.kpis{grid-template-columns:1fr}.step{min-width:0;flex:1}}`;
   document.head.appendChild(st);
+})();
+
+
+/* ===== ext: zzkeep.js ===== */
+/* ====================== KEEP — dropped files survive a refresh · which days are not emailed yet ======================
+   1) Every file dropped is also kept in this browser (its own database, never uploaded, not in the full backup), so after F5,
+      a new version or a closed tab one click opens them all again on the same page. Kept 3 days.
+   2) Overview card: from the subjects in Sent Items + Drafts of the finance mailbox (Outlook Helper, read-only), the last day
+      emailed per project and the days not emailed yet. */
+const kpD = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+// days covered by a subject; KLIA "18.12.26 - 19.12.26 (12.00am - 12.00am)" ends at midnight, so the last day is not included
+function kpDays(s, klia) {
+  if (!klia) return mlCovers(s);
+  const d = [...s.matchAll(/\b(\d{2})\.(\d{2})\.(\d{2})\b/g)].map(m => new Date(2000 + +m[3], +m[2] - 1, +m[1])), out = [];
+  if (d.length > 1) for (let x = d[0]; x < d[1] && out.length < 62; x = mlAdd(x, 1)) out.push(x); return out;
+}
+const kpRe = t => String(t).trim().split(/\{[A-Z0-9]+\}/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')).join('.+?');
+function kpRows() {
+  const tpl = id => new RegExp('^(?:\\[RESEND\\]\\s*)?(?:' + [ML_TPL0[id].subject, mlT(id).subject].map(kpRe).join('|') + ')', 'i');
+  const mail = (id, page, name, x) => ({ name: name || mlT(id).name, sel: `[data-v="Q"][data-mail="${page}"]`, re: tpl(id), ...x });
+  return [...['KT', 'MS'].map(t => ({ name: 'Daily settlement · ' + t, sel: `[data-v="E"][data-et="${t}"]`, re: emSubRe(S.setE.names[t] || t) })),
+    mail('PRO_LKSA', 'PRO'), mail('PRO_SILK', 'PRO'), mail('KLIA', 'KLIA', 'KLIA TQMS', { klia: true }), mail('KTMB', 'KTMB'), mail('MERSING', 'FERRY'), mail('TG', 'FERRY'),
+    mail('CASHLESS', 'CASH', 'Cashless sales report', { week: true }), mail('SBST', 'CASH', 'SBST & MY30 sales report', { week: true })];
+}
+// → [{name, sel, last, miss:[Date]}]; only days after the first one seen in the last 2 weeks (weekly reports: 5 weeks, whole Mon–Sun weeks)
+function kpStatus(subjects, today) {
+  const y = mlAdd(kpD(today), -1), sun = mlAdd(kpD(today), -(today.getDay() || 7));
+  return kpRows().map(r => {
+    const D = subjects.filter(s => r.re.test(s)).flatMap(s => kpDays(s, r.klia)); if (!D.length) return null;
+    const have = new Set(D.map(mlDk)), first = new Date(Math.min(...D)), last = new Date(Math.max(...D)), end = r.week ? sun : y, w = mlAdd(kpD(today), r.week ? -35 : -14), miss = [];
+    for (let d = first > w ? first : w; d <= end; d = mlAdd(d, 1)) if (!have.has(mlDk(d))) miss.push(d);
+    return { name: r.name, sel: r.sel, last, miss };
+  }).filter(Boolean);
+}
+// 18/12, 19/12, 20/12 → "18/12 – 20/12"
+function kpSpan(L) {
+  const o = [], f = d => mlDk(d).slice(0, 5); L.forEach(d => { const p = o[o.length - 1]; if (p && +mlAdd(p[1], 1) === +d) p[1] = d; else o.push([d, d]); });
+  return o.map(([a, b]) => +a === +b ? f(a) : `${f(a)} – ${f(b)}`).join(', ');
+}
+(function () {
+  if (typeof HTMLElement === 'undefined' || typeof indexedDB === 'undefined') return;
+  /* ---------- 1 · files ---------- */
+  const req = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  let dbp = null;
+  const db = () => dbp = dbp || (() => { const r = indexedDB.open('se-keep', 1); r.onupgradeneeded = () => r.result.createObjectStore('f', { autoIncrement: true, keyPath: 'id' }); return req(r); })();
+  const st = async m => (await db()).transaction('f', m).objectStore('f');
+  const all = async () => { try { return await req((await st('readonly')).getAll()); } catch (e) { return []; } };
+  const drop = async test => { try { for (const r of await all()) if (test(r)) await req((await st('readwrite')).delete(r.id)); } catch (e) { } };
+  let mine = false, busyR = false;      // mine: this page already owns the kept list (first drop starts a new one)
+  const bar = () => document.getElementById('kpbar');
+  async function keep(files, ctx) {
+    if (busyR || !files.length) return;
+    try {
+      if (!mine) { mine = true; await drop(() => true); if (bar()) bar().remove(); }
+      const n = new Set(files.map(f => f.name)); await drop(r => n.has(r.file.name) && r.ctx.tab === ctx.tab);
+      for (const file of files) await req((await st('readwrite')).add({ ts: Date.now(), ctx, file }));
+    } catch (e) { }                     // no space / private window: the engine works as before, only without the kept copy
+  }
+  const here = () => ({ tab: S.tab, term: S.termTab, mail: S.qMail, et: S.eTerm, pv: typeof PV !== 'undefined' ? PV.sel : null, jv: typeof JV !== 'undefined' ? JV.sel : null, co: typeof QW !== 'undefined' ? QW.co : null });
+  const goTo = c => { S.tab = c.tab; if (c.term) S.termTab = c.term; if (c.mail) S.qMail = c.mail; if (c.et) S.eTerm = c.et; if (c.pv) PV.sel = c.pv; if (c.jv) JV.sel = c.jv; if (c.co) QW.co = c.co; renderAll(); };
+  const _hf = handleFiles;
+  handleFiles = async function (list) {
+    const files = [...list], ctx = here(); await _hf(files);
+    const bad = new Set((S.files || []).filter(f => !f.ok).map(f => f.name)); await keep(files.filter(f => !bad.has(f.name)), ctx);
+  };
+  // files added with a button on the page instead of a drop
+  document.addEventListener('change', e => { const t = e.target, a = t.dataset && t.dataset.act; if (!t.files || !t.files.length) return;
+    if (a === 'mlpick') keep([...t.files], { ...here(), pick: { id: t.dataset.id, op: t.dataset.op } }); else if (a === 'rcpool') keep([...t.files], here()); }, true);
+  // a file taken off the screen is not kept either
+  const names = () => new Set([...(S.files || []).map(f => f.name), ...Object.values(ML.att).flat().map(a => a.name), ...(typeof RC !== 'undefined' ? (RC.pool || []).map(p => p.name) : [])]);
+  document.addEventListener('click', e => { if (busyR || !e.target.closest('button')) return; const was = names(); if (!was.size) return;
+    setTimeout(() => { const now = names(), gone = new Set([...was].filter(n => !now.has(n))); if (gone.size) drop(r => gone.has(r.file.name)); }, 300); }, true);
+  async function restore() {
+    const L = await all(), end = here(); if (bar()) bar().remove(); mine = true; busyR = true;
+    try {
+      for (let i = 0; i < L.length;) {
+        const c = L[i].ctx, k = JSON.stringify(c), g = []; while (i < L.length && JSON.stringify(L[i].ctx) === k) g.push(L[i++].file);
+        goTo(c); if (c.pick) await mlPick(c.pick.id, c.pick.op, g); else await _hf(g);
+      }
+      if (!L.length) goTo(end); else renderAll();
+      toast(`${L.length} file${L.length > 1 ? 's' : ''} opened again`);
+    } finally { busyR = false; }
+  }
+  EXT.load.push(async () => {
+    await drop(r => Date.now() - r.ts > 3 * 864e5);
+    const L = await all(); if (!L.length) return;
+    const t = new Date(Math.max(...L.map(r => r.ts))), p = n => String(n).padStart(2, '0'), day = mlDk(t) === mlDk(new Date()) ? 'today' : mlDk(t);
+    const d = document.createElement('div'); d.id = 'kpbar';
+    d.innerHTML = `<div><b>${L.length} file${L.length > 1 ? 's' : ''} from ${day} ${p(t.getHours())}:${p(t.getMinutes())}</b><span>${esc(L.slice(0, 3).map(r => r.file.name).join(' · '))}${L.length > 3 ? ` · +${L.length - 3} more` : ''}</span></div><button class="btn pri" data-kp="open">Open them again</button><button class="btn" data-kp="no">Discard</button>`;
+    const main = document.getElementById('panel'); main.parentNode.insertBefore(d, main);
+    d.addEventListener('click', async e => { const a = e.target.dataset.kp; if (a === 'open') await restore(); else if (a === 'no') { d.remove(); await drop(() => true); } });
+  });
+
+  /* ---------- 2 · Overview: days not emailed yet ---------- */
+  const _on = mlHelperOn; mlHelperOn = async function () { const ok = await _on(); try { if (ok) localStorage.setItem('se.helper', '1'); } catch (e) { } return ok; };
+  let C = null, at = 0, run = null;
+  const paint = () => {
+    const el = document.getElementById('kpmail'); if (!el) return;
+    if (!C) { el.innerHTML = `<h3>Emails still to send</h3><p class="muted">${run ? 'Reading Outlook…' : 'Shows the days not emailed yet, from Sent Items and Drafts in Outlook.'}</p>${run ? '' : '<button class="btn sm" data-kpm>Check Outlook</button>'}`; return; }
+    if (C.err) { el.innerHTML = `<h3>Emails still to send</h3><p class="muted">${esc(C.err)}</p><button class="btn sm" data-kpm>Check again</button>`; return; }
+    el.innerHTML = `<h3>Emails still to send <button class="btn sm" data-kpm style="float:right">↻ Check again</button></h3><table class="t"><tr><th>Email</th><th>Done up to</th><th>Not emailed yet</th><th></th></tr>${C.rows.map(r => `<tr><td>${esc(r.name)}</td><td>${mlDk(r.last)}</td><td>${r.miss.length ? `<b>${kpSpan(r.miss)}</b>` : '<span class="pill okp">✓ up to date</span>'}</td><td class="r">${r.miss.length ? `<button class="btn sm" data-go='${r.sel}'>Open</button>` : ''}</td></tr>`).join('')}</table>
+      <p class="muted" style="margin:8px 0 0;font-size:.8rem">An email in Drafts counts as done. A day without sales also shows here.</p>`;
+  };
+  async function check(force) {
+    if (run || (!force && C && Date.now() - at < 60000)) return paint();
+    run = (async () => { try {
+      if (!(await mlHelperOn())) { C = { err: 'The Outlook Helper is not running on this PC (Email page → Download Outlook Helper).' }; return; }
+      const r = await (await fetch(ML_HELPER + '/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: mlCfg().from.email, subjects: [] }) })).json();
+      C = r && r.ok ? { rows: kpStatus(r.subjects, new Date()) } : { err: 'Outlook could not be read' + (r && r.error ? ': ' + r.error : '') };
+    } catch (e) { C = { err: 'Outlook could not be read: ' + e.message }; } finally { at = Date.now(); run = null; } })();
+    paint(); await run; paint();
+  }
+  const _h = EXT.render.H;
+  EXT.render.H = function () {
+    _h(); const k = document.querySelector('#panel .kpis'); if (!k) return;
+    k.insertAdjacentHTML('afterend', '<section class="card" id="kpmail"></section>');
+    // asked by itself only where the helper has answered before, so a PC without it gets no browser permission question
+    let known = false; try { known = localStorage.getItem('se.helper') === '1'; } catch (e) { } if (known) check(); else paint();
+  };
+  document.addEventListener('click', e => { if (e.target.closest('[data-kpm]')) check(true); });
+  const css = document.createElement('style');
+  css.textContent = `#kpbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border:1px solid var(--pri);border-radius:12px;background:color-mix(in srgb,var(--pri) 8%,var(--card))}#kpbar>div{flex:1;min-width:220px}#kpbar span{display:block;color:var(--mut);font-size:.82rem;overflow-wrap:anywhere}#kpmail{margin-bottom:14px}`;
+  document.head.appendChild(css);
 })();
 
 
