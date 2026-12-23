@@ -3446,6 +3446,7 @@ function pvCfg() {
   const tg = c.p['TANJUNG GEMOK']; if (tg && tg.temp === '325-TM14' && !c.tgFix) { tg.temp = '325-TM15'; tg.tempD = 'TEMPORARY CONTROL ACCOUNT [TANJUNG GEMOK]'; c.tgFix = 1; }   // old default
   c.kops = { ...PV_KOPS, ...(c.kops || {}) }; c.next = c.next || {};
   c.chg = { ...PV_CHG0, ...(c.chg || {}) };
+  Object.values(c.docset || {}).forEach(o => delete o.date);   // up to v1.59 a payment date typed for a series was kept and used again for the next day's vouchers
   return c;
 }
 const pvP = k => pvCfg().p[k] || PV_DEF[k];
@@ -3821,9 +3822,8 @@ function pvList() {
   // edits, manual lines, dates, running numbers
   out.forEach(v => {
     const e = PV.ed[v.key] || {};
-    const ds = (pvCfg().docset || {})[v.series] || {};
-    v.date = (e.date && anyDate(e.date)) || (ds.date && anyDate(ds.date)) || v.payDate || pvNext(v.to, v.P && v.P.lag);
-    if (!e.date && !ds.date && /^ferml\|/.test(v.key)) { const w = toUTC(v.date).getUTCDay(); if (w === 6 || w === 0) v.date = pvNext(v.date, w === 6 ? 2 : 1); }   // shortcut: weekends only, public holidays not known — change the date on the card
+    v.date = (e.date && anyDate(e.date)) || v.payDate || pvNext(v.to, v.P && v.P.lag);
+    if (!e.date && /^ferml\|/.test(v.key)) { const w = toUTC(v.date).getUTCDay(); if (w === 6 || w === 0) v.date = pvNext(v.date, w === 6 ? 2 : 1); }   // shortcut: weekends only, public holidays not known — change the date on the card
     if (v.rb && pvMk(v.date) !== pvCut(v.to, v.P)) { PV.pm = pvMk(v.date); try { const n = v.rb(); if (n) Object.assign(v, { lines: n.lines, warn: n.warn, srcBank: n.srcBank, skip: n.skip }); } catch (er) { console.error(er); } finally { PV.pm = null; } }
     // every line can be changed on its card: account, description, amount, project; removed lines can be put back
     v.lines = v.lines.map((l, i) => { const o = (e.lines || {})[i]; return { ...(o ? { ...l, ...o, edited: true } : l), oi: i }; });
@@ -4041,11 +4041,11 @@ function pvDocSet(all) {
   if (!series.length) return '<span class="muted">No vouchers yet.</span>';
   return `<table class="t dense"><tr><th>Series</th><th>Doc No code</th><th class="r">Start no.</th><th>Month (YYMM)</th><th>Payment date</th><th>Vouchers</th><th>Doc No given</th></tr>${series.map(s => {
     const d = D[s] || {}, vs = all.filter(v => v.series === s && !v.off), yy = d.yymm || vs.map(v => pvYYMM(v.date)).sort().pop() || '', last = PV.last[s], sug = last && last.yymm === yy ? last.n + 1 : '';
-    const st = d.start != null ? d.start : c.next[s + '|' + yy], docs = vs.map(v => v.doc).filter(Boolean);
+    const st = d.start != null ? d.start : c.next[s + '|' + yy], docs = vs.map(v => v.doc).filter(Boolean), eds = [...new Set(vs.map(v => (PV.ed[v.key] || {}).date || ''))], ds = [...new Set(vs.map(v => dmyStr(v.date)))];
     return `<tr><td><b>${esc(s)}</b></td><td><input class="in" size="9" data-act="pvds" data-s="${esc(s)}" data-f="code" value="${esc(d.code || s)}"></td>
     <td class="r"><input class="in" type="number" min="1" style="width:70px" data-act="pvds" data-s="${esc(s)}" data-f="start" value="${st != null ? st : ''}" placeholder="${sug ? 'e.g. ' + sug : 'start'}"></td>
     <td><input class="in" size="5" maxlength="4" data-act="pvds" data-s="${esc(s)}" data-f="yymm" value="${esc(d.yymm || '')}" placeholder="${esc(yy || 'YYMM')}" title="YY + MM, e.g. 2611 = Nov 2026. Empty = latest month of this series' payment dates"></td>
-    <td><input class="in" size="11" data-act="pvds" data-s="${esc(s)}" data-f="date" value="${esc(d.date || '')}" placeholder="${vs[0] ? esc(dmyStr(vs[0].date || pvNext(vs[0].to))) : 'dd/mm/yyyy'}" title="Payment date for every voucher of this series (empty = day after the settlement)"></td>
+    <td><input class="in" size="11" data-act="pvds" data-s="${esc(s)}" data-f="date" value="${esc(eds.length === 1 ? eds[0] : '')}" placeholder="${ds.length === 1 ? esc(ds[0]) : ds.length ? 'by voucher' : 'dd/mm/yyyy'}" title="Empty = sales date + 1 day; TBS and Ferry + 2 days. A date typed here is used only for the vouchers loaded now, not for the next files"></td>
     <td>${vs.length}</td><td>${docs.length ? esc(docs[0]) + (docs.length > 1 ? ' → ' + esc(docs[docs.length - 1]) : '') : '<span class="neg">type the start no.</span>'}${last ? `<br><small class="muted">last in AutoCount file: ${esc(last.doc)}</small>` : ''}</td></tr>`; }).join('')}</table>`;
 }
 EXT.render.V = function renderV() {
@@ -4053,7 +4053,7 @@ EXT.render.V = function renderV() {
   const months = [...new Set(all.map(v => v.series + '|' + pvYYMM(v.date)))].sort();
   let h = `<div class="seg pvseg" style="flex-wrap:wrap">${PV_GRPS.map(([k, l]) => { const n = k === 'SET' ? '' : all.filter(v => pvInGrp(v, k) && !v.off).length; return `<button class="${k === sel ? 'on' : ''}" data-act="pvsel" data-v="${k}">${l}${n ? ` <small>${n}</small>` : ''}</button>`; }).join('')}</div>`;
   if (sel === 'SET') { panel().innerHTML = h + pvCodes(); return; }
-  h += `<section class="card"><h3>Doc No &amp; payment date</h3><p class="hint">Doc No = <b>code</b> + <b>running no.</b> + / + <b>YY</b><b>MM</b> (e.g. <code>M1TPV01/2611</code>). Choose for each series the code, the first number, the month/year and the payment date — every voucher of that series follows (01, 02, 03…). You can still change one voucher's No / Date on its card. ${PV.cbFile ? `Last in <b>${esc(PV.cbFile)}</b>: ${Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => esc(o.doc)).join(' · ')}` : 'Drop your Import CashBook file here to see the last numbers used.'}</p>
+  h += `<section class="card"><h3>Doc No &amp; payment date</h3><p class="hint">Doc No = <b>code</b> + <b>running no.</b> + / + <b>YY</b><b>MM</b> (e.g. <code>M1TPV01/2611</code>). Choose for each series the code, the first number, and the month/year — every voucher of that series follows (01, 02, 03…). Payment date = sales date + 1 day (TBS and Ferry + 2 days); a date typed here is used only for the vouchers loaded now. You can still change one voucher's No / Date on its card. ${PV.cbFile ? `Last in <b>${esc(PV.cbFile)}</b>: ${Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => esc(o.doc)).join(' · ')}` : 'Drop your Import CashBook file here to see the last numbers used.'}</p>
   ${pvDocSet(all)}
   <div class="actions"><button class="btn pri" data-act="pvdl">⬇ Import CashBook (.xlsx)</button>${all.some(v => v.grp === 'KTM' && !v.off) ? '<button class="btn ok" data-act="ktmrc" title="Maybank RCgen bulk payment file for the KTM vouchers: ETS · INTERCITY · OTHERS · KOMUTER per day, to Tenang Capital">⬇ RCgen KTM (.txt)</button>' : ''}${[...new Set(all.filter(v => !v.off).map(v => v.series))].map(s => `<button class="btn" data-act="pvcopy" data-v="${esc(s)}" data-h="1" title="DocNo header row + vouchers, columns A to AQ">Copy ${esc(s)} for AutoCount</button>`).join('')}<span class="sp"></span><button class="btn sm" data-act="pvclr">Clear files</button></div>
   <p class="hint"><b>AutoCount → Import Cash Book → Paste from Clipboard:</b> click <b>Copy … for AutoCount</b> here, then <b>Paste from Clipboard</b> — no Excel needed. From the Excel file instead: select from cell <b>A3</b> (DocNo header row, starting at column <b>A</b>) to column <b>AQ</b> of the last row. Starting at column B shifts every field and AutoCount says <i>Not valid Doc No for import found</i>. Import one series (MSM2TPV / M1TPV / M3TPV) at a time.</p></section>`;
@@ -4119,7 +4119,8 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
     else if (a === 'pvds') { const c = pvCfg(), D = c.docset = c.docset || {}, o = D[t.dataset.s] = D[t.dataset.s] || {}, f = t.dataset.f, val = t.value.trim();
       if (f === 'start') { if (val === '') delete o.start; else o.start = Math.max(1, Math.floor(+val)); }
       else if (f === 'yymm') { if (val && !/^\d{2}(0[1-9]|1[0-2])$/.test(val)) { toast('Month: YYMM, e.g. 2611 = November 2026', 'bad'); return; } if (val) o.yymm = val; else delete o.yymm; }
-      else if (f === 'date') { if (!val) delete o.date; else { const d = anyDate(val); if (!d) { toast('Payment date: dd/mm/yyyy', 'bad'); return; } o.date = dmyStr(d); } }
+      else if (f === 'date') { const d = val ? anyDate(val) : null; if (val && !d) { toast('Payment date: dd/mm/yyyy', 'bad'); return; }
+        pvList().filter(v => v.series === t.dataset.s && !v.off).forEach(v => { if (d) ed(v.key).date = dmyStr(d); else delete ed(v.key).date; }); }
       else if (f === 'code') { const v = val.toUpperCase().replace(/\s+/g, ''); if (!v || v === t.dataset.s) delete o.code; else o.code = v; }
       pvSave(); }
     else if (a === 'pvnext') { const v = t.value === '' ? null : Math.max(1, Math.floor(+t.value)); if (v == null) delete pvCfg().next[t.dataset.v]; else pvCfg().next[t.dataset.v] = v; pvSave(); }
@@ -9689,7 +9690,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.59';
+const SE_VER = 'v1.60';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
