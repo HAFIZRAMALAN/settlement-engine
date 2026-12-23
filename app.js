@@ -3446,9 +3446,11 @@ function pvCfg() {
   const tg = c.p['TANJUNG GEMOK']; if (tg && tg.temp === '325-TM14' && !c.tgFix) { tg.temp = '325-TM15'; tg.tempD = 'TEMPORARY CONTROL ACCOUNT [TANJUNG GEMOK]'; c.tgFix = 1; }   // old default
   c.kops = { ...PV_KOPS, ...(c.kops || {}) }; c.next = c.next || {};
   c.chg = { ...PV_CHG0, ...(c.chg || {}) };
-  Object.values(c.docset || {}).forEach(o => delete o.date);   // up to v1.59 a payment date typed for a series was kept and used again for the next day's vouchers
+  // what is typed for a series counts only on the day it is typed: kept longer, yesterday's date, start number or month went onto the next vouchers (duplicate Doc No)
+  Object.values(c.docset || {}).forEach(o => { delete o.date; if (o.on !== pvToday()) { delete o.start; delete o.yymm; delete o.on; } });
   return c;
 }
+const pvToday = () => dmyStr(fromJsDate(new Date(Date.now() - new Date().getTimezoneOffset() * 6e4)));   // local day: fromJsDate reads UTC
 const pvP = k => pvCfg().p[k] || PV_DEF[k];
 // account list for the Acc. No. boxes: every code set up for a project (sales / contra / temp / loan) + accounts you type yourself
 function pvAccts() {
@@ -4053,7 +4055,7 @@ EXT.render.V = function renderV() {
   const months = [...new Set(all.map(v => v.series + '|' + pvYYMM(v.date)))].sort();
   let h = `<div class="seg pvseg" style="flex-wrap:wrap">${PV_GRPS.map(([k, l]) => { const n = k === 'SET' ? '' : all.filter(v => pvInGrp(v, k) && !v.off).length; return `<button class="${k === sel ? 'on' : ''}" data-act="pvsel" data-v="${k}">${l}${n ? ` <small>${n}</small>` : ''}</button>`; }).join('')}</div>`;
   if (sel === 'SET') { panel().innerHTML = h + pvCodes(); return; }
-  h += `<section class="card"><h3>Doc No &amp; payment date</h3><p class="hint">Doc No = <b>code</b> + <b>running no.</b> + / + <b>YY</b><b>MM</b> (e.g. <code>M1TPV01/2611</code>). Choose for each series the code, the first number, and the month/year — every voucher of that series follows (01, 02, 03…). Payment date = sales date + 1 day (TBS and Ferry + 2 days); a date typed here is used only for the vouchers loaded now. You can still change one voucher's No / Date on its card. ${PV.cbFile ? `Last in <b>${esc(PV.cbFile)}</b>: ${Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => esc(o.doc)).join(' · ')}` : 'Drop your Import CashBook file here to see the last numbers used.'}</p>
+  h += `<section class="card"><h3>Doc No &amp; payment date</h3><p class="hint">Doc No = <b>code</b> + <b>running no.</b> + / + <b>YY</b><b>MM</b> (e.g. <code>M1TPV01/2611</code>). Choose for each series the code, the first number, and the month/year — every voucher of that series follows (01, 02, 03…). Payment date = sales date + 1 day (TBS and Ferry + 2 days); a date typed here is used only for the vouchers loaded now. The first number and the month are cleared the next day, so yesterday's number is never used twice. You can still change one voucher's No / Date on its card. ${PV.cbFile ? `Last in <b>${esc(PV.cbFile)}</b>: ${Object.values(PV.last).filter(o => /^(MSM2TPV|M1TPV|M3TPV|MPV)/.test(o.doc)).map(o => esc(o.doc)).join(' · ')}` : 'Drop your Import CashBook file here to see the last numbers used.'}</p>
   ${pvDocSet(all)}
   <div class="actions"><button class="btn pri" data-act="pvdl">⬇ Import CashBook (.xlsx)</button>${all.some(v => v.grp === 'KTM' && !v.off) ? '<button class="btn ok" data-act="ktmrc" title="Maybank RCgen bulk payment file for the KTM vouchers: ETS · INTERCITY · OTHERS · KOMUTER per day, to Tenang Capital">⬇ RCgen KTM (.txt)</button>' : ''}${[...new Set(all.filter(v => !v.off).map(v => v.series))].map(s => `<button class="btn" data-act="pvcopy" data-v="${esc(s)}" data-h="1" title="DocNo header row + vouchers, columns A to AQ">Copy ${esc(s)} for AutoCount</button>`).join('')}<span class="sp"></span><button class="btn sm" data-act="pvclr">Clear files</button></div>
   <p class="hint"><b>AutoCount → Import Cash Book → Paste from Clipboard:</b> click <b>Copy … for AutoCount</b> here, then <b>Paste from Clipboard</b> — no Excel needed. From the Excel file instead: select from cell <b>A3</b> (DocNo header row, starting at column <b>A</b>) to column <b>AQ</b> of the last row. Starting at column B shifts every field and AutoCount says <i>Not valid Doc No for import found</i>. Import one series (MSM2TPV / M1TPV / M3TPV) at a time.</p></section>`;
@@ -4122,6 +4124,7 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
       else if (f === 'date') { const d = val ? anyDate(val) : null; if (val && !d) { toast('Payment date: dd/mm/yyyy', 'bad'); return; }
         pvList().filter(v => v.series === t.dataset.s && !v.off).forEach(v => { if (d) ed(v.key).date = dmyStr(d); else delete ed(v.key).date; }); }
       else if (f === 'code') { const v = val.toUpperCase().replace(/\s+/g, ''); if (!v || v === t.dataset.s) delete o.code; else o.code = v; }
+      if (o.start != null || o.yymm) o.on = pvToday();
       pvSave(); }
     else if (a === 'pvnext') { const v = t.value === '' ? null : Math.max(1, Math.floor(+t.value)); if (v == null) delete pvCfg().next[t.dataset.v]; else pvCfg().next[t.dataset.v] = v; pvSave(); }
     else if (a === 'pvchgacc') { pvCfg().chg[t.dataset.k] = t.value; pvSave(); }
@@ -9690,7 +9693,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.60';
+const SE_VER = 'v1.61';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
