@@ -3507,6 +3507,22 @@ function pvChargeLines(P, MS, name, vals, rc) {
 
 /* ---------------- readers: completed files ---------------- */
 const pvTxt = v => v == null ? '' : v instanceof Date ? dmyStr(fromJsDate(v)) : clean(typeof v === 'object' ? (v.text || v.result || '') : v);
+// what a finished file says that its reader does not use (a new deduction row, a remark, a new column) → shown on the voucher with a suggestion, never dropped silently
+// known: the normal labels of that file · used(r): rows the reader has taken · stops at the signature block
+const PV_NUMT = /^[-+()\d.,/%:\s]*(e-?\d+)?$/i;
+function pvOdd(g, r0, known, used) {
+  const out = [];
+  for (let r = r0; r < g.length; r++) {
+    const R = g[r].map(pvTxt); if (R.some(x => /^PREPARED BY/i.test(x))) break; if (used && used(r)) continue;
+    const j = R.map((x, i) => x && x !== R[i - 1] && !PV_NUMT.test(x) && !known(x, i, r) ? i : -1).filter(i => i >= 0); if (!j.length) continue;
+    let e = j[0] + 1; while (e < R.length && typeof g[r][e] !== 'number') { if (R[e] && !PV_NUMT.test(R[e]) && !j.includes(e) && R[e] !== R[e - 1]) e = R.length; e++; }   // not past the next block's own label
+    const t = j.map(i => R[i]).join(' · '), m = /\bRM\s*([\d,]+(?:\.\d{1,2})?)/i.exec(t);
+    out.push({ row: r + 1, t, c: e < R.length ? cents(g[r][e]) : m ? cents(num(m[1])) : null });
+  }
+  return out;
+}
+// header names the reader does not know, with the column's total
+const pvOddCol = (g, hr, H, ok, rows) => H.map((h, j) => h && h !== H[j - 1] && !ok(h, j) ? { row: hr + 1, t: `Column "${h}"`, c: rows.reduce((a, r) => a + (typeof g[r][j] === 'number' ? cents(g[r][j]) : 0), 0) } : null).filter(Boolean);
 // DAILY SETTLEMENT KT / MS (the finished file, as signed off)
 function pvReadBus(wb, fileName) {
   const ws = wb.worksheets[0], g = sheetGrid(ws).g;
@@ -3515,11 +3531,11 @@ function pvReadBus(wb, fileName) {
   const iNo = ix('No.'), iD = ix('Date'), iC = ix('Company'), iS = ix('Sales Report'), iT = ix('Terminal Charges'), iP = ix('Pickup Charges'), iK = ix('Parking Charges'), iU = ix('Undersales'), iF = ix('Final');
   if ([iD, iC, iS, iT, iU, iF].some(i => i < 0)) return null;
   const adjI = []; for (let j = (iK >= 0 ? iK : iP) + 1; j < iU; j++) if (H[j]) adjI.push(j);
-  const rows = [];
+  const rows = [], rn = [];
   for (let r = hr + 1; r < g.length; r++) {
     const x = g[r], d = x[iD] instanceof Date ? fromJsDate(x[iD]) : anyDate(x[iD]);
     if (!d || typeof x[iNo] !== 'number' || !pvTxt(x[iC])) continue;
-    rows.push({ date: d, co: pvTxt(x[iC]), sales: cents(x[iS]), term: cents(x[iT]), pick: iP >= 0 ? cents(x[iP]) : 0, park: iK >= 0 ? cents(x[iK]) : 0, adj: adjI.map(j => cents(x[j])), under: cents(x[iU]), final: cents(x[iF]) });
+    rn.push(r); rows.push({ date: d, co: pvTxt(x[iC]), sales: cents(x[iS]), term: cents(x[iT]), pick: iP >= 0 ? cents(x[iP]) : 0, park: iK >= 0 ? cents(x[iK]) : 0, adj: adjI.map(j => cents(x[j])), under: cents(x[iU]), final: cents(x[iF]) });
   }
   if (!rows.length) return null;
   const title = pvTxt(g[0] && g[0].find(v => pvTxt(v))) || '';
@@ -3529,10 +3545,15 @@ function pvReadBus(wb, fileName) {
   const find = (re, from = hr) => { for (let r = from; r < g.length; r++) for (let c = 0; c < Math.min(6, g[r].length); c++) if (re.test(pvTxt(g[r][c]))) return { r, c }; return null; };
   const nb = find(/^UNDERSALES \d/), ob = find(/^UNDERSALES \(-\)/), tb = find(/^TOTAL BANK IN$/), pb = find(/^PREPARED BY/);
   const box = (a, b) => { const out = []; if (!a) return out; for (let r = a.r + 1; r < (b ? b.r : g.length); r++) { const co = pvTxt(g[r][a.c]), v = g[r][a.c + 2]; if (!co || /^FINAL$/i.test(co) || typeof v !== 'number') continue; out.push({ co, dt: pvTxt(g[r][a.c + 1]), amt: cents(v) }); } return out; };
-  const newU = box(nb, tb || ob).filter(u => u.amt), oldU = box(ob, pb).filter(u => u.amt);
+  // a row typed into these boxes that is no company of the day ("Advance to counter -50") is not an undersales: it is shown as an unknown row
+  const inRows = new Set(rows.map(x => x.co.toUpperCase())), newU = box(nb, tb || ob).filter(u => u.amt && inRows.has(u.co.toUpperCase())), oldU = box(ob, pb).filter(u => u.amt && (u.dt || inRows.has(u.co.toUpperCase())));
   const bankC = tb ? cents(g[tb.r][tb.c + 2]) : null;
   const ds = rows.map(r => r.date).sort((a, b) => dKey(a) - dKey(b));
-  return { kind: 'bus', term, file: fileName, from: ds[0], to: ds[ds.length - 1], rows, adjNames: adjI.map(j => H[j]), newU, oldU, bankC };
+  const cos = new Set([...rows, ...newU, ...oldU].map(x => x.co.toUpperCase())), adjN = new Set(adjI.map(j => H[j].toUpperCase())), taken = new Set(rn);
+  const cj = g.map(r => r.findIndex(x => pvTxt(x) === 'COMPANY')).find((j, r) => r > hr && j >= 0);   // company list on the right: a name without an amount says nothing
+  const odd = [...pvOddCol(g, hr, H, (h, j) => [iNo, iD, iC, iS, iT, iP, iK, iU, iF].includes(j) || adjI.includes(j), rn),
+    ...pvOdd(g, hr + 1, (x, i, r) => H.includes(x) || (g[r].some(y => pvTxt(y) === 'Sales Report') && !rn.some(q => q > r && num(g[q][i]))) || (i === cj && !num(g[r][i + 1])) || cos.has(x.toUpperCase()) || adjN.has(x.toUpperCase()) || /^(TOTAL( [\d/ -]+)?\s*:?|TOTAL BANK IN|FINAL( AMOUNT)?|COMPANY|REMARKS:?|UNDERSALES (\(-\)|[\d/ -]+))$/i.test(x), r => taken.has(r))];
+  return { kind: 'bus', odd, term, file: fileName, from: ds[0], to: ds[ds.length - 1], rows, adjNames: adjI.map(j => H[j]), newU, oldU, bankC };
 }
 // SETTLEMENT PROLINTAS SILK / LKSA <date> (one day per file; Summary = Amount / Payout / Commission per scheme)
 // FIUU RAZER MERSING …xlsx: settlement listing (Bill Amt − Actual Amt = gateway charges) matched to the station by booking no. in the sales report — the merchant charges of the ferry collection journal (JV-021/2610)
@@ -3557,6 +3578,7 @@ function pvReadPs(wb, fileName) {
   g.slice(1).forEach(r => { if (r[iA] == null || r[iA] === '') return; date = date || anyDate(r[iD] instanceof Date ? r[iD] : String(r[iD])); amtC += cents(r[iA]); commC += cents(r[iC]); });
   return date ? { hw, date, amtC, commC, file: fileName } : null;
 }
+const PV_PROH = /^(No\.?|Settle Date|Bank\/PSP|Scheme|Trxn Type|Count|Notes|Amount|Payout|Commission|MDR %)$/i;
 function pvReadPro(wb, fileName) {
   const ws = wb.getWorksheet('Summary'), wd = wb.getWorksheet('Detail'); if (!ws) return null;
   const t = (wd ? pvTxt(wd.getCell('B2').value) : '') + ' ' + fileName, hw = /SILK/i.test(t) ? 'SILK' : /LKSA/i.test(t) ? 'LKSA' : null; if (!hw) return null;
@@ -3565,12 +3587,14 @@ function pvReadPro(wb, fileName) {
   let date = null, amtC = 0, payC = 0, commC = 0, mdr = null; const iM = H.indexOf('MDR %');
   g.slice(1).forEach(r => { if (r[iA] == null || r[iA] === '') return; date = date || anyDate(r[iD] instanceof Date ? r[iD] : String(r[iD])); amtC += cents(r[iA]); payC += cents(r[iP]); commC += cents(r[iC]); if (mdr == null && iM >= 0) mdr = num(r[iM]); });
   if (!date) return null;
+  const odd = [...pvOddCol(g, 0, H, h => PV_PROH.test(h), g.map((r, i) => i).slice(1)), ...pvOdd(g, 1, (x, i, r) => /^(GRAND )?TOTAL:?$/i.test(x) || (g[r][iA] != null && g[r][iA] !== '' && H[i] !== 'Notes'))];
   // Summary Prolintas Sales (your master): COMMISSION = -ROUND(day's SALES × rate%, 2) (rate from settings, 0.9%) on the day total, NET = SALES + COMMISSION.
   // The bank file rounds each scheme row (e.g. 22/11 LKSA 49.62 vs master 49.61), so the voucher follows the master.
   const bp = Math.round(((S.setB && S.setB.mdr && S.setB.mdr.default) || mdr || 0.9) * 100), fileComm = commC;    // the rate in Ledger & Settings › Prolintas (0.90% → 90, hundredths of a percent)
   commC = Math.floor((amtC * bp + 5000) / 10000); payC = amtC - commC;
-  return { kind: 'pro', hw, file: fileName, date, amtC, payC, commC, fileComm, bp, cb: /CHARGE/i.test(fileName) };
+  return { kind: 'pro', hw, file: fileName, date, amtC, payC, commC, fileComm, bp, cb: /CHARGE/i.test(fileName), odd };
 }
+const PV_KLK = /^(Less:?|LESS: CORPORATE CLIENT|CHECKED BY:?|APPROVED BY:?|TOTAL:?|TOTAL BANK IN:?|Loan Settlement|Operator Settlement Report \(Inbound\)|Update : Loan Installment|Cumulative (Deficit|Loan Installment))$/i;
 // OPERATOR SETTLEMENT REPORT (<op>) <date> complete.xlsx (KLIA)
 function pvKDate(s) { const m = /(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/.exec(String(s || '')); if (!m) return null; const mo = PV_MON.indexOf(m[2].toUpperCase()) + 1; return mo ? { y: +m[3], m: mo, d: +m[1] } : null; }
 function pvReadKlia(wb, fileName) {
@@ -3581,21 +3605,23 @@ function pvReadKlia(wb, fileName) {
   const pr = per.split(/\s+-\s+/), a = pvKDate(pr[0]), b0 = pvKDate(pr[1]); if (!a) return null;
   let to = b0 || a; if (b0 && /12:00:00\s*AM/i.test(pr[1]) && dKey(b0) > dKey(a)) { const d = toUTC(b0); d.setUTCDate(d.getUTCDate() - 1); to = fromJsDate(d); }
   const days = {}, day = d => days[dKey(d)] = days[dKey(d)] || { date: d, sC: 0, pC: 0, inbC: 0, inbP: 0 };
-  const loanL = [];
-  let iN = -1, iP = -1, iS = -1, sec = null, loanC = 0, lessC = 0, holdC = 0, lh = null, totC = null, bankC = null, detTot = null, inbTot = null;
+  const loanL = [], used = new Set(); let first = -1;
+  let iB = -1, iN = -1, iP = -1, iS = -1, sec = null, loanC = 0, lessC = 0, holdC = 0, lh = null, totC = null, bankC = null, detTot = null, inbTot = null;
   for (let r = 0; r < g.length; r++) {
     const R = all[r];
     if (/^Operator Settlement Report \(Inbound\)/i.test(R[0])) { sec = 'pre-inb'; continue; }
     if (R.some(x => /^Less:\s*On hold/i.test(x))) { sec = 'pre-hold'; continue; }   // ALM 08/12/2026: trips held for a driver complaint, already inside the details total
     // the on-hold block's header has no sub-header row (Percentage / Amount): don't skip its first trip
-    if (R.includes('Booking No.')) { iN = R.indexOf('Fare Price (RM)'); iS = R.indexOf('Payable Amount (RM)'); const sub = all[r + 1] || [], hasSub = sub.includes('Amount (RM)'); if (hasSub) iP = sub.indexOf('Amount (RM)'); sec = sec === 'pre-inb' ? 'inb' : sec === 'pre-hold' ? 'hold' : 'det'; if (hasSub) r++; continue; }
+    if (R.includes('Booking No.')) { if (first < 0) first = r; used.add(r); if ((all[r + 1] || []).includes('Amount (RM)')) used.add(r + 1); iB = R.indexOf('Booking No.'); iN = R.indexOf('Fare Price (RM)'); iS = R.indexOf('Payable Amount (RM)'); const sub = all[r + 1] || [], hasSub = sub.includes('Amount (RM)'); if (hasSub) iP = sub.indexOf('Amount (RM)'); sec = sec === 'pre-inb' ? 'inb' : sec === 'pre-hold' ? 'hold' : 'det'; if (hasSub) r++; continue; }
     // loan list: Name | NO. Deduction day | Daily repayment | Total repayment — a negative row is money given back to that driver
     const ln = R.indexOf('Name'), ld = R.findIndex(x => /^Daily repayment/i.test(x));
-    if (ln >= 0 && ld >= 0) lh = { n: ln, d: ld, k: R.findIndex(x => /Deduction day/i.test(x)), t: R.findIndex(x => /^Total repayment/i.test(x)) };
+    if (ln >= 0 && ld >= 0) used.add(r), lh = { n: ln, d: ld, k: R.findIndex(x => /Deduction day/i.test(x)), t: R.findIndex(x => /^Total repayment/i.test(x)) };
     else if (lh && R.some(x => /^(TOTAL|Less:?)$/i.test(x))) lh = null;
+    else if (lh && R[lh.n] && !R[lh.d] && !(lh.t >= 0 && R[lh.t])) used.add(r);   // driver listed, nothing deducted
     else if (lh && R[lh.n] && typeof g[r][lh.d] === 'number') {
       const q = lh.k >= 0 && typeof g[r][lh.k] === 'number' ? g[r][lh.k] : 1, t = lh.t >= 0 ? g[r][lh.t] : null;
       loanL.push({ name: R[lh.n], c: cents(typeof t === 'number' ? t : q * g[r][lh.d]), rem: R.find(x => /^Remark/i.test(x)) || '' });
+      if (!loanL[loanL.length - 1].rem || loanL[loanL.length - 1].c < 0) used.add(r);   // the remark of a refund is read for its days; any other remark is shown
     }
     const li = R.findIndex(x => /^Loan Settlement$/i.test(x)); if (li >= 0) { const v = g[r].slice(li + 1).find(x => typeof x === 'number'); if (v != null) loanC += cents(v); }
     const le = R.findIndex(x => /^Less:?$/i.test(x)); if (le >= 0) { const v = g[r].slice(le + 1).find(x => typeof x === 'number'); if (v != null) lessC += cents(v); }   // loan list total
@@ -3603,16 +3629,20 @@ function pvReadKlia(wb, fileName) {
     const bi = R.findIndex(x => /^TOTAL BANK IN:?$/i.test(x)); if (bi >= 0) { const v = g[r].slice(bi + 1).find(x => typeof x === 'number'); if (v != null) bankC = cents(v); }
     if (sec !== 'det' && sec !== 'inb' && sec !== 'hold') continue;
     const x = g[r];
-    if (typeof x[1] === 'number') {
+    // YEWNITED 06/10/2026, GEMBIRACE 12/10/2026: rows typed by hand are numbered "3." (text), still trips (M3TPV84/2610 counts them)
+    if (typeof x[1] === 'number' || (/^\d+\.?$/.test(R[1]) && R[iB] && typeof x[iS] === 'number')) {
+      used.add(r);
       let d = pvKDate(R[2]) || a; if (dKey(d) < dKey(a)) d = a; if (dKey(d) > dKey(to)) d = to; const D = day(d);   // a trip booked before the period belongs to the period
       if (sec === 'det') { D.sC += cents(x[iS]); D.pC += cents(x[iP]); } else if (sec === 'hold') { D.sC -= cents(x[iS]); D.pC -= cents(x[iP]); holdC += cents(x[iS]); } else { D.inbC += cents(x[iS]); if (iP >= 0 && typeof x[iP] === 'number') D.inbP += cents(x[iP]); }
-    } else if (iS >= 0 && typeof x[iS] === 'number') { if (sec === 'hold') { sec = 'done'; continue; } if (sec === 'det') detTot = { N: cents(x[iN]), P: cents(x[iP]), S: cents(x[iS]) }; else inbTot = cents(x[iS]); sec = 'done'; }
+    } else if (iS >= 0 && typeof x[iS] === 'number') { if (sec === 'hold') { sec = 'done'; continue; } if (sec === 'det') detTot = { S: (detTot ? detTot.S : 0) + cents(x[iS]) };   // ALM 01/10/2026: a second block (corporate client) has its own total
+      else inbTot = cents(x[iS]); sec = 'done'; }
   }
   const ds = Object.values(days).sort((p, q) => dKey(p.date) - dKey(q.date));
   // GEMBIRACE 16/12/2026: Loan Settlement cell =-F80 pointed at an empty cell (total in G80), so the list said Less 156 but nothing was deducted
   const mixed = loanL.some(x => x.c < 0), less = mixed ? lessC : Math.abs(lessC);
   const loanBad = !loanC && lessC ? lessC : 0; if (loanBad) { loanC = -less; if (totC != null) bankC = totC - less; }
-  return { kind: 'klia', code: code.trim(), file: fileName, from: a, to, days: ds, loanC, bankC, detTot, inbTot, loanBad, holdC, loanL: mixed ? loanL : null };
+  return { kind: 'klia', code: code.trim(), file: fileName, from: a, to, days: ds, loanC, bankC, detTot, inbTot, loanBad, holdC, loanL: mixed ? loanL : null,
+    odd: pvOdd(g, first < 0 ? 0 : first, (x, j, r) => PV_KLK.test(x) || /^Less:\s*On hold/i.test(x) || loanL.some(l => l.name === x) || (/^Deficit$/i.test(x) && !g[r].some(v => typeof v === 'number' && cents(v))), r => used.has(r)) };
 }
 // Import CashBook file: last DocNo per series (to suggest the next running number)
 function pvReadCashbook(wb) {
@@ -3652,13 +3682,13 @@ function pvBusVoucher(s) {
   const sumUnder = sum(s.rows, r => r.under), sumOld = s.oldU.reduce((a, u) => a - Math.abs(u.amt), 0);
   if (sumUnder !== sumOld && !PV.only) warn.push(`Undersales column ${fmtC(sumUnder)} ≠ UNDERSALES (-) list ${fmtC(sumOld)}`);
   if (!P.acc || !P.contra || !P.temp) warn.push('Account codes missing — set them in Codes');
-  return { key: `bus|${s.term}|${dmyStr(s.from)}|${dmyStr(s.to)}`, grp: s.term, series: P.series, payee: P.payee, desc: `SALES [${full}]`, from: s.from, to: s.to, lines, P, srcBank: s.bankC, srcLbl: 'TOTAL BANK IN', file: s.file, warn };
+  return { key: `bus|${s.term}|${dmyStr(s.from)}|${dmyStr(s.to)}`, grp: s.term, series: P.series, payee: P.payee, desc: `SALES [${full}]`, from: s.from, to: s.to, lines, P, srcBank: s.bankC, srcLbl: 'TOTAL BANK IN', file: s.file, warn, odd: s.odd };
 }
 function pvProMerge(list) {
   const cbs = list.filter(d => d.cb), reg = list.filter(d => !d.cb).sort((a, b) => dKey(a.date) - dKey(b.date)), w = [];
   if (!cbs.length || !reg.length) return { list, w };
   const t = { ...reg[reg.length - 1] };
-  cbs.forEach(c => { t.amtC += c.amtC; t.fileComm += c.fileComm; t.file += ' + ' + c.file; w.push(`${c.file}: ${fmtC(c.amtC)} (settle date ${dmyStr(c.date)}) is added into ${dmyStr(t.date)}, as in Summary Prolintas`); });
+  cbs.forEach(c => { t.amtC += c.amtC; t.fileComm += c.fileComm; t.odd = [...(t.odd || []), ...(c.odd || [])]; t.file += ' + ' + c.file; w.push(`${c.file}: ${fmtC(c.amtC)} (settle date ${dmyStr(c.date)}) is added into ${dmyStr(t.date)}, as in Summary Prolintas`); });
   t.commC = Math.floor((t.amtC * (t.bp || 90) + 5000) / 10000); t.payC = t.amtC - t.commC;
   return { list: reg.slice(0, -1).concat(t), w };
 }
@@ -3675,7 +3705,7 @@ function pvProVoucher(hw, list) {
   days.forEach(d => { if (d.fileComm != null && d.fileComm !== d.commC) warn.push(`${dmyStr(d.date)}: commission ${fmtC(d.commC)} = ROUND(sales × 0.9%) as in Summary Prolintas (bank file rows add up to ${fmtC(d.fileComm)})`); });
   warn.push(...cbW);
   const gap = allDays(from, to).filter(d => !days.some(x => dKey(x.date) === dKey(d))); if (gap.length) warn.push('No file for ' + gap.map(dmyStr).join(', '));
-  return { key: `pro|${hw}|${dmyStr(from)}|${dmyStr(to)}`, grp: hw, series: P.series, payee: P.payee, desc: `SALES [${full}]`, from, to, lines, P, srcBank: sum(days, 'payC'), srcLbl: 'NET (Summary Prolintas)', file: days.map(d => d.file).join(' + '), warn };
+  return { key: `pro|${hw}|${dmyStr(from)}|${dmyStr(to)}`, grp: hw, series: P.series, payee: P.payee, desc: `SALES [${full}]`, from, to, lines, P, srcBank: sum(days, 'payC'), srcLbl: 'NET (Summary Prolintas)', file: days.map(d => d.file).join(' + '), warn, odd: days.flatMap(d => (d.odd || []).map(o => ({ ...o, d: dmyStr(d.date) }))) };
 }
 // "… previous deduction (15-17 Dec)" -> [15/12, 17/12]; a month after the report's is last year's
 function pvRemDays(t, to) {
@@ -3706,12 +3736,14 @@ function pvKliaVoucher(k) {
   if (k.holdC) warn.push(`On hold (driver behaviour complaint) ${fmtC(k.holdC)} left out of SALES / COMMISION, as the report's TOTAL BANK IN`);
   if (k.detTot && k.detTot.S - k.holdC !== sum(k.days, d => d.sC)) warn.push('Trip lines do not add up to the report total');
   const bank = k.bankC != null ? k.bankC : (k.detTot ? k.detTot.S : 0) + (k.inbTot || 0) + loanC;
-  return { key: `klia|${k.code}|${dmyStr(k.from)}|${dmyStr(k.to)}`, grp: 'KLIA', series: P.series, payee: payee || k.code, desc: lines.length ? lines[0].desc : `SALES [${full}]`, from: k.from, to: k.to, lines, P, srcBank: bank, srcLbl: k.bankC != null ? 'TOTAL BANK IN' : 'Payable', file: k.file, warn, op: k.code };
+  return { key: `klia|${k.code}|${dmyStr(k.from)}|${dmyStr(k.to)}`, grp: 'KLIA', series: P.series, payee: payee || k.code, desc: lines.length ? lines[0].desc : `SALES [${full}]`, from: k.from, to: k.to, lines, P, srcBank: bank, srcLbl: k.bankC != null ? 'TOTAL BANK IN' : 'Payable', file: k.file, warn, op: k.code, odd: k.odd };
 }
 // engine state (already computed by the Ferry and TBS modules in this session)
 // last tracker date before the period (your voucher: UNDERSALES B/F [15/11/2026] on SALES [16/11/2026])
 function pvBfDate(st, from) { const rows = ((S.C && S.C.tracker) || {})[st] || []; let b = null; rows.forEach(x => { if (x.date && dKey(x.date) < dKey(from) && (!b || dKey(x.date) > dKey(b))) b = x.date; }); return b; }
 /* MERSING / TANJUNG GEMOK SALES MASTERLIST (the settlement you send) → its payment voucher, read straight from the SETTLEMENT sheet */
+// labels, formulas and the engine's own notes on a masterlist
+const PV_FERK = /^(MERSING|TANJUNG GEMOK|ONLINE|AGENT|SUMMARY|NOTES|T|[A-H]=\(?.*|A|DATE|NO\. OF TICKETS|TICKET SALES|PROCESSING FEE:?|TOTAL AMOUNT|COMMISSION|MDR FEE:?|NET|TOTAL CHARGE|GRAND TOTAL|RM[\d.]+ \/ TICKET|(SST|MDR) \([\d.]+%\)|SST:|COMMISSION \(RM \/ TICKET\):|AMOUNT \(RM\)|ONLINE NET \(H\)|LESS: AGENT TOTAL CHARGE \(C\)|LESS: UNDERSALES B\/F \(.*\)|NET PAYABLE|UNDERSALES (WORKING|[BC]\/F) \(.*\)|ADD: NEW UNDERSALE THIS PERIOD|LESS: RECOVERED THIS PERIOD|LINE CHECK - .*|DIFFERENCE \(.*|\d+ OK|(ONLINE NET|AGENT CHARGE) (PER SYSTEM REPORT|- SUM OF EVERY BOOKING) .*|(ONLINE ONLY|ONLINE & AGENT) - .*|ON COMMISSION \(ONLINE & AGENT\).*|SOURCE: SYSTEM .*|ONLINE: NSS COLLECTS .*|AGENT: TICKET MONEY .*|UNDERSALES: WHEN NET .*|ONLY BOOKINGS WITH ROUTE .*|AGENT CHARGE IS DEDUCTED .*|PROCESSING FEE, COMMISSION & MDR = .*|UPDATE TRACKER: .*)$/i;
 function pvReadFerryML(wb, fileName) {
   const ws = wb.getWorksheet('SETTLEMENT'); if (!ws) return null;
   const g = sheetGrid(ws).g, T = r => (g[r] || []).map(pvTxt), N = (r, c) => num((g[r] || [])[c]) || 0;
@@ -3730,7 +3762,8 @@ function pvReadFerryML(wb, fileName) {
   on.days = onD; ag.days = agD;
   const rBf = g.findIndex(r => /^undersales b\/f \(from tracker\)/i.test(pvTxt(r[0]))), bf = rBf >= 0 ? c(N(rBf, 2)) : 0;
   const lb = g.find(r => /^less: undersales b\/f/i.test(pvTxt(r[0]))), bfD = lb ? anyDate((/(\d{1,2}\/\d{1,2}\/\d{4})/.exec(pvTxt(lb[0])) || [])[1] || '') : null;
-  return { st, file: fileName, from: d1, to: d2, on, ag, bf, bfD };
+  const np = g.find(r => /^net payable/i.test(pvTxt(r[0])));
+  return { st, file: fileName, from: d1, to: d2, on, ag, bf, bfD, npC: np && typeof np[2] === 'number' ? cents(np[2]) : null, odd: pvOdd(g, pr + 1, x => PV_FERK.test(x)) };
 }
 // the days of a masterlist that pass f, totalled like the masterlist does
 function pvFerSub(x, f) {
@@ -3755,7 +3788,8 @@ function pvFerryMLVoucher(x0) {
   if (!dd && pvMk(x.from) < pvCut(x.to, P) && pvMk(x.to) >= pvCut(x.to, P)) warn.push('Days of two months in one masterlist: previous-month days should go net to ' + P.temp + ' - split the file per month');
   if (net < 0) warn.push(`NET is short by ${fmtC(-net)} — new undersales goes to the tracker, nothing to pay`);
   if (rec > 0) warn.push(`Recovers ${fmtC(rec)} undersales b/f`);
-  return { key: `ferml|${x0.st}|${dmyStr(x0.from)}|${dmyStr(x0.to)}`, grp: x0.st, series: P.series, payee: P.payee, desc: `SALES [${rangeText(x0.from, x0.to)}]`, from: x0.from, to: x0.to, lines, P, srcBank: Math.max(pay, 0), srcLbl: 'NET PAYABLE (masterlist)', file: x.file, warn, skip: pay <= 0 };
+  const np = !PV.only && x0.npC != null ? x0.npC : pay;   // the figure on the sheet: a row added by hand above NET PAYABLE shows as a difference
+  return { key: `ferml|${x0.st}|${dmyStr(x0.from)}|${dmyStr(x0.to)}`, grp: x0.st, series: P.series, payee: P.payee, desc: `SALES [${rangeText(x0.from, x0.to)}]`, from: x0.from, to: x0.to, lines, P, srcBank: Math.max(np, 0), srcLbl: 'NET PAYABLE (masterlist)', file: x.file, warn, skip: pay <= 0 && np <= 0, odd: x0.odd };
 }
 function pvFerryVouchers() {
   const out = [], R = S.C && S.C.report; if (!R || typeof computeC !== 'function') return out;
@@ -3804,20 +3838,22 @@ function pvTbsVouchers() {
   return [{ key: `tbs|${dmyStr(from)}|${dmyStr(to)}`, grp: 'TBS', series: P.series, payee: P.payee, desc: `KIOSK SALES - [${r}]`, from, to, lines, P, srcBank: (k ? k.net : 0) + (o ? o.net : 0), srcLbl: 'Kiosk + Online net', file: 'TBS', warn }];
 }
 /* TBS SALES MASTERLIST (13.11 - 15.11).xlsx → the same voucher, read from its KIOSK / ONLINE "Grand Total" rows */
+const PV_TBSK = /^(KIOSK|ONLINE|DATE|SALES( \(MDR\))?|INSURANCE( \(MDR\))?|TOTAL( \([\d.]+%\))?|NET|GRAND TOTAL|[A-Z](=.*)?)$/i;
 function pvReadTbsML(wb, fileName) {
   const ws = wb.worksheets.find(w => sheetGrid(w).g.slice(0, 4).some(r => r.some(c => /^TBS SALES$/i.test(pvTxt(c))))); if (!ws) return null;
   const g = sheetGrid(ws).g, rr = g.find(r => /^sales date/i.test(pvTxt(r[0]))); if (!rr) return null;
   const dt = pvTxt(rr[1]).split(/\s*-\s*/).map(x => anyDate(x)).filter(Boolean); if (!dt.length) return null;
   const c = x => Math.round((num(x) || 0) * 100), sec = k => { const i = g.findIndex(r => pvTxt(r[0]).toUpperCase() === k); if (i < 0) return null; for (let r = i; r < g.length; r++) if (/^grand total/i.test(pvTxt(g[r][0]))) return { sales: c(g[r][1]), ins: c(g[r][2]), mS: c(g[r][3]), mI: c(g[r][4]), net: c(g[r][5]) }; return null; };
   const k = sec('KIOSK'), o = sec('ONLINE'); if (!k && !o) return null;
-  return { file: fileName, from: dt[0], to: dt[dt.length - 1], k, o };
+  const tr = g.find(r => r.some((x, i) => i && /^TOTAL$/i.test(pvTxt(x)) && typeof r[i + 1] === 'number'));
+  return { file: fileName, from: dt[0], to: dt[dt.length - 1], k, o, totC: tr ? c(tr[tr.findIndex(x => /^TOTAL$/i.test(pvTxt(x))) + 1]) : null, odd: pvOdd(g, g.indexOf(rr) + 1, x => PV_TBSK.test(x)) };
 }
 function pvTbsMLVoucher(x) {
   if (PV.only) return null;
   const P = pvP('TBS'), r = rangeText(x.from, x.to), cut = pvCut(x.to, P), lines = pvTbsLines(P, r, x.k, x.o, pvMk(x.to) < cut), warn = [];
   if (pvMk(x.from) < cut && pvMk(x.to) >= cut) warn.push('Days of two months in one masterlist: previous-month days should be on ' + P.temp + ' - split the file per month');
   const net = (x.k ? x.k.net : 0) + (x.o ? x.o.net : 0);
-  return { key: `tbsml|${dmyStr(x.from)}|${dmyStr(x.to)}`, grp: 'TBS', series: P.series, payee: P.payee, desc: `KIOSK SALES - [${r}]`, from: x.from, to: x.to, lines, P, srcBank: net, srcLbl: 'TOTAL (TBS SALES MASTERLIST)', file: x.file, warn };
+  return { key: `tbsml|${dmyStr(x.from)}|${dmyStr(x.to)}`, grp: 'TBS', series: P.series, payee: P.payee, desc: `KIOSK SALES - [${r}]`, from: x.from, to: x.to, lines, P, srcBank: x.totC != null ? x.totC : net, srcLbl: 'TOTAL (TBS SALES MASTERLIST)', file: x.file, warn, odd: x.odd };
 }
 function pvEngineBus() {
   const out = [];
@@ -3831,6 +3867,32 @@ function pvEngineBus() {
     out.push(s);
   });
   return out;
+}
+// a source row the reader does not know → what to do with it. Only rows that explain the difference to the source total become a line; a difference is never just plugged
+const pvOddId = o => `${o.d || ''}|${o.row}|${o.t}`;
+const pvLbl = t => String(t || '').toUpperCase().replace(/\([^)]*\)/g, ' ').replace(/\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\b/g, ' ').replace(/[^A-Z]+/g, ' ').trim();
+function pvSugAcc(v, t) {
+  const P = v.P, L = (pvCfg().learn || {})[v.grp + '|' + pvLbl(t)], A = (k, why) => [P[k], P[k + 'D'], why];
+  if (L) return [L, pvAccD(L), 'the account you chose last time'];
+  if (v.grp === 'KLIA') {
+    if (/HOLD/i.test(t)) return ['325-KW01', pvAccD('325-KW01') || 'WITHOLD', 'withheld money, as ALM May 2025'];
+    if (/LOAN|INSTALL?MENT|REPAY|DEFICIT/i.test(t)) return A('loan', 'loan of the operator');
+  }
+  if (v.grp === 'KT' || v.grp === 'MS') {
+    const k = /TERMINAL CHARGE/i.test(t) ? 'term' : /PARKING/i.test(t) ? 'park' : pvChargeKind(t); if (/UNDERSALES/i.test(t)) return A('temp', 'undersales → temporary control');
+    const [a, d] = pvChgAcc(P, k); return [a, d, PV_CHG_LBL[k] + ', as set in Codes'];
+  }
+  if (/COMMISS?ION|\bMDR\b|MERCHANT/i.test(t)) return A('contra', 'commission / MDR → contra');
+  return A('temp', 'new item → temporary control');
+}
+function pvSug(v, open) {
+  const diff = v.srcBank == null ? 0 : v.srcBank - (v.total - v.manC), c = open.filter(o => o.c), S0 = c.reduce((a, o) => a + o.c, 0), range = rangeText(v.from, v.to);
+  const mk = (L, sg) => L.map(o => { const [acc, accD, why] = pvSugAcc(v, o.t), t = o.t.replace(/^Column "(.*)"$/, '$1').replace(/^Less:\s*(?=\S)/i, '').replace(/[:\s]+$/, '').toUpperCase().slice(0, 90); return { acc, accD, why, desc: v.grp === 'MS' ? `SALES [${range}] - ${t}` : `${t} [${range}]`, amtC: sg * o.c, odd: pvOddId(o), oddT: o.t }; });
+  if (!diff) return c.length > 1 && !S0 ? { lines: mk(c, 1), msg: 'These rows cancel each other out. The payment is right; add both lines so the voucher shows them.' } : { lines: [], msg: `Payment already equals ${v.srcLbl}. No line needed — press OK.` };
+  const one = c.filter(o => Math.abs(o.c) === Math.abs(diff));
+  if (one.length === 1) return { lines: mk(one, one[0].c === diff ? 1 : -1), msg: `This is the ${fmtC(diff)} difference. Add the line and the voucher matches.` };
+  if (c.length > 1 && Math.abs(S0) === Math.abs(diff)) return { lines: mk(c, S0 === diff ? 1 : -1), msg: `Together these are the ${fmtC(diff)} difference. Add the lines and the voucher matches.` };
+  return { lines: [], msg: `Voucher differs from ${v.srcLbl} by ${fmtC(diff)} and these rows do not explain it. Do not pay yet — ask who made the file.` };
 }
 // every voucher available now: dropped finished files first, the engine's own state for what was not dropped
 function pvList() {
@@ -3851,7 +3913,7 @@ function pvList() {
     const e = PV.ed[v.key] || {};
     v.date = (e.date && anyDate(e.date)) || v.payDate || pvNext(v.to, v.P && v.P.lag);
     if (!e.date && /^ferml\|/.test(v.key)) { const w = toUTC(v.date).getUTCDay(); if (w === 6 || w === 0) v.date = pvNext(v.date, w === 6 ? 2 : 1); }   // shortcut: weekends only, public holidays not known — change the date on the card
-    if (v.rb && pvMk(v.date) !== pvCut(v.to, v.P)) { PV.pm = pvMk(v.date); try { const n = v.rb(); if (n) Object.assign(v, { lines: n.lines, warn: n.warn, srcBank: n.srcBank, skip: n.skip }); } catch (er) { console.error(er); } finally { PV.pm = null; } }
+    if (v.rb && pvMk(v.date) !== pvCut(v.to, v.P)) { PV.pm = pvMk(v.date); try { const n = v.rb(); if (n) Object.assign(v, { lines: n.lines, warn: n.warn, srcBank: n.srcBank, skip: n.skip, odd: n.odd }); } catch (er) { console.error(er); } finally { PV.pm = null; } }
     // every line can be changed on its card: account, description, amount, project; removed lines can be put back
     v.lines = v.lines.map((l, i) => { const o = (e.lines || {})[i]; return { ...(o ? { ...l, ...o, edited: true } : l), oi: i }; });
     v.removed = v.lines.filter(l => (e.del || {})[l.oi]); v.lines = v.lines.filter(l => !(e.del || {})[l.oi]);
@@ -3859,8 +3921,10 @@ function pvList() {
     if (e.payee != null) v.payee = e.payee; if (e.desc != null) v.desc = e.desc; v.pm = e.pm != null ? e.pm : v.P.pm;
     v.off = !!e.off || !!v.skip; v.bc = e.bc != null ? e.bc : Math.round((v.P.bc || 0) * 100);
     v.total = v.lines.reduce((a, l) => a + (l.amtC || 0), 0);
-    v.manC = v.lines.filter(l => l.manual).reduce((a, l) => a + (l.amtC || 0), 0);   // deliberate adjustments typed by the user
+    v.manC = v.lines.filter(l => l.manual && !l.odd).reduce((a, l) => a + (l.amtC || 0), 0);   // deliberate adjustments typed by the user
     v.ok = v.srcBank == null || v.total - v.manC === v.srcBank;
+    const done = new Set([...(e.extra || []).map(x => x.odd), ...(e.ign || [])]);
+    v.open = (v.odd || []).filter(o => !done.has(pvOddId(o))); v.sug = v.open.length ? pvSug(v, v.open) : null;
   });
   const ord = g => { const i = PV_ORDER.indexOf(g); return i < 0 ? 50 : i; };
   out.sort((a, b) => (a.series < b.series ? -1 : a.series > b.series ? 1 : 0) || dKey(a.date) - dKey(b.date) || ord(a.grp) - ord(b.grp) || String(a.payee).localeCompare(String(b.payee)));
@@ -3986,8 +4050,9 @@ async function pvIngest(file) {
   const ks = typeof ktmReadSum === 'function' && /KTM|TENANG/i.test(file.name + ' ' + names.join(' ')) ? ktmReadSum(wb, file.name) : null;
   if (ks) {
     const warn = ks.sheetTot != null && ks.sheetTot !== ks.tot ? ` · rows ${fmtC(ks.tot)} ≠ TOTAL ${fmtC(ks.sheetTot)}` : '';
-    ks.days.forEach(x => { const k = x.ref ? 'R' + x.ref : dKey(x.date), D = PV.ktm[k] = PV.ktm[k] || (x.ref ? { date: x.date, to: x.to, ref: x.ref, files: [] } : { date: x.date, files: [] });
+    ks.days.forEach((x, xi) => { const k = x.ref ? 'R' + x.ref : dKey(x.date), D = PV.ktm[k] = PV.ktm[k] || (x.ref ? { date: x.date, to: x.to, ref: x.ref, files: [] } : { date: x.date, files: [] });
       KTM_PRODS.forEach(p => { if (x[p] == null) return; if (D[p] != null && !D.sum && D[p] !== x[p]) D.warn = `${p}: payment summary ${fmtC(x[p])} vs revenue sharing PDF ${fmtC(D[p])} — the summary is used`; D[p] = x[p]; });
+      const lastD = xi === ks.days.length - 1, oddC = ks.odd.reduce((a, o) => a + o.c, 0); D.odd = lastD ? ks.odd : []; D.gap = lastD ? (ks.sheetTot != null ? ks.sheetTot - ks.tot : oddC) : 0;   // what the file pays beyond the known rows
       D.sum = true; D.pay = x.pay; if (warn) D.warn = 'KTM PAYMENT SUMMARY' + warn; if (!D.files.includes(file.name)) D.files.push(file.name); });
     Object.assign(chip, { ok: true, kind: 'PV · KTM (payment summary)', date: ks.days.map(d => d.to ? rangeText(d.date, d.to) : dmyStr(d.date)).join(', '), note: `${ks.days.length} day(s) · ${fmtC(ks.tot)}${warn}` }); return chip;
   }
@@ -4039,7 +4104,11 @@ function pvCard(v) {
     <td class="pvlact"><button class="x" data-act="pvlcopy" ${A} title="Copy this line as a new line">⧉</button><button class="x" data-act="pvldel" ${A} title="Remove this line">×</button></td></tr>`; }).join('')}
   <tr class="add"><td><input class="in pvacc" data-pvacc="${id}" list="pv-accts" placeholder="${esc(v.P.contra || v.P.acc || 'code')}" size="10"></td><td class="muted"><small>pick or type any account</small></td><td><input class="in w" data-pvdesc="${id}" placeholder="New line, e.g. ${esc(v.desc)} - [TNAHGBL]"></td><td class="r"><input class="in r" data-pvamt="${id}" placeholder="-0.00" size="10"></td><td><input class="in" data-pvproj="${id}" list="pv-projs" placeholder="${esc(v.P.proj || '')}" size="11"></td><td><button class="btn sm" data-act="pvxadd" data-k="${id}">+ Line</button></td></tr></table>
   ${v.removed && v.removed.length ? `<p class="hint">Removed: ${v.removed.map(l => `<button class="lnk" data-act="pvlback" data-k="${id}" data-oi="${l.oi}" title="Put this line back">↩ ${esc(l.acc || '')} ${esc(l.desc)} ${money(l.amtC)}</button>`).join(' · ')}</p>` : ''}
-  ${Object.keys(e).some(k => ['lines', 'del', 'extra', 'payee', 'desc', 'pm'].includes(k)) ? `<p class="hint"><button class="lnk" data-act="pvlreset" data-k="${id}">Undo all my changes on this voucher</button></p>` : ''}
+  ${Object.keys(e).some(k => ['lines', 'del', 'extra', 'ign', 'payee', 'desc', 'pm'].includes(k)) ? `<p class="hint"><button class="lnk" data-act="pvlreset" data-k="${id}">Undo all my changes on this voucher</button></p>` : ''}
+  ${v.sug ? `<div class="pvodd"><b>⚠ ${v.open.length} row${v.open.length > 1 ? 's' : ''} in the file not on this voucher</b>
+  <ul>${v.open.map(o => `<li>${o.d ? esc(o.d) + ' · ' : ''}row ${o.row}: “${esc(o.t)}”${o.c ? ` <b>${money(o.c)}</b>` : ''}</li>`).join('')}</ul>
+  <p><b>Suggestion:</b> ${esc(v.sug.msg)}</p>
+  ${v.sug.lines.length ? `<table class="t dense">${v.sug.lines.map(l => `<tr><td><b>${esc(l.acc || 'set code')}</b></td><td>${esc(l.desc)}</td><td class="r">${money(l.amtC)}</td><td class="muted"><small>${esc(l.why)}</small></td></tr>`).join('')}</table><button class="btn sm pri" data-act="pvsug" data-k="${id}">Add suggested line${v.sug.lines.length > 1 ? 's' : ''}</button> ` : ''}<button class="btn sm" data-act="pvign" data-k="${id}">${v.sug.lines.length || !v.ok ? 'Ignore' : 'OK'}</button></div>` : ''}
   <div class="pvfoot"><div>${v.warn.map(w => `<span class="pill warnp">${esc(w)}</span>`).join(' ')}</div>
   <div class="pvtot"><span>Net Total <b>${money(v.total)}</b></span>${v.manC ? `<span class="muted">incl. manual lines ${money(v.manC)}</span>` : ''}${v.srcBank != null ? `<span class="${bad ? 'bad' : 'ok'}">${esc(v.srcLbl)} ${money(v.srcBank)} ${bad ? `· differs ${money(diff)}` : '✓'}</span>` : ''}</div></div></section>`;
 }
@@ -4085,8 +4154,8 @@ EXT.render.V = function renderV() {
   <div class="actions"><button class="btn pri" data-act="pvdl">⬇ Import CashBook (.xlsx)</button>${all.some(v => v.grp === 'KTM' && !v.off) ? '<button class="btn ok" data-act="ktmrc" title="Maybank RCgen bulk payment file for the KTM vouchers: ETS · INTERCITY · OTHERS · KOMUTER per day, to Tenang Capital">⬇ RCgen KTM (.txt)</button>' : ''}${[...new Set(all.filter(v => !v.off).map(v => v.series))].map(s => `<button class="btn" data-act="pvcopy" data-v="${esc(s)}" data-h="1" title="DocNo header row + vouchers, columns A to AQ">Copy ${esc(s)} for AutoCount</button>`).join('')}<span class="sp"></span><button class="btn sm" data-act="pvclr">Clear files</button></div>
   <p class="hint"><b>AutoCount → Import Cash Book → Paste from Clipboard:</b> click <b>Copy … for AutoCount</b> here, then <b>Paste from Clipboard</b> — no Excel needed. From the Excel file instead: select from cell <b>A3</b> (DocNo header row, starting at column <b>A</b>) to column <b>AQ</b> of the last row. Starting at column B shifts every field and AutoCount says <i>Not valid Doc No for import found</i>. Import one series (MSM2TPV / M1TPV / M3TPV) at a time.</p></section>`;
   if (!list.length) { panel().innerHTML = h + empty('Drop the finished settlement files here', 'DAILY SETTLEMENT KT / MS · SETTLEMENT PROLINTAS SILK / LKSA · OPERATOR SETTLEMENT REPORT (…) complete (KLIA). Ferry and TBS vouchers appear by themselves once their reports are loaded in the engine.'); return; }
-  const tot = list.filter(v => !v.off).reduce((a, v) => a + v.total, 0), bad = list.filter(v => !v.off && !v.ok).length, noNo = list.filter(v => !v.off && !v.doc).length;
-  h += `<div class="stats">${stat('Vouchers', list.filter(v => !v.off).length)}${stat('Total payment', fmtC(tot), 'hl')}${stat('Not matching source', bad, bad ? 'bad' : '')}${stat('Without voucher no.', noNo, noNo ? 'bad' : '')}</div>`;
+  const tot = list.filter(v => !v.off).reduce((a, v) => a + v.total, 0), bad = list.filter(v => !v.off && !v.ok).length, noNo = list.filter(v => !v.off && !v.doc).length, chk = list.filter(v => !v.off && v.sug).length;
+  h += `<div class="stats">${stat('Vouchers', list.filter(v => !v.off).length)}${stat('Total payment', fmtC(tot), 'hl')}${stat('Not matching source', bad, bad ? 'bad' : '')}${stat('Rows to check', chk, chk ? 'bad' : '')}${stat('Without voucher no.', noNo, noNo ? 'bad' : '')}</div>`;
   panel().innerHTML = h + pvLists() + list.map(pvCard).join('');
 };
 
@@ -4098,7 +4167,7 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
   .pvt{color:#d0021b;text-align:center;font-size:1.25rem;font-weight:700;margin:12px 0 8px}
   .pvpay,.pvl{width:100%;margin-bottom:10px}.pvl td{vertical-align:middle}.pvl td:nth-child(2) .in.w{min-width:190px;color:var(--mut)}.pvl td.miss .in{border-color:#d0021b;color:#d0021b}.pvl tr.edt td{background:#fffbea}.pvlact{white-space:nowrap}.pvlact .x{margin-left:4px}.pvtop .in.w{width:100%;min-width:260px}.pvtop .in.b{font-weight:700}.pvl .in.w{width:100%;min-width:300px}.pvl td.miss,.in.miss{color:#d0021b;font-weight:600}.pvl td.neg,.pvl td.neg input{color:var(--bad,#b42318)}.pvl tr.man td{background:color-mix(in srgb,var(--pri) 7%,transparent)}.pvl tr.add td{border-top:1px dashed var(--line)}
   .pvfoot{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.pvtot{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:.9rem}.pvtot .ok{color:var(--ok,#067647)}.pvtot .bad{color:var(--bad,#b42318);font-weight:600}
-  .pill.warnp{background:color-mix(in srgb,#f79009 15%,transparent);color:var(--ink);display:inline-block;margin:2px 4px 2px 0;white-space:normal}`;
+  .pvodd{border:1px solid #f79009;background:color-mix(in srgb,#f79009 9%,transparent);border-radius:8px;padding:10px 14px;margin:0 0 10px;font-size:.88rem}.pvodd ul{margin:6px 0;padding-left:20px}.pvodd p{margin:6px 0}.pvodd table{margin:0 0 8px}.pill.warnp{background:color-mix(in srgb,#f79009 15%,transparent);color:var(--ink);display:inline-block;margin:2px 4px 2px 0;white-space:normal}`;
   document.head.appendChild(st);
   // while Import Cashbook is open, dropped files are read for vouchers first; anything else goes to the normal reader
   const _ingest = ingest;
@@ -4114,14 +4183,16 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
       if (!d || amt == null) { toast('Fill description and amount', 'bad'); return; }
       (ed(k).extra = ed(k).extra || []).push({ acc, accD: pvAccD(acc), desc: d, amtC: cents(amt), ...(pj ? { proj: pj } : {}) }); renderAll();
     }
+    else if (a === 'pvsug') { const v = pvList().find(x => x.key === k); if (!v || !v.sug) return; const x = ed(k); x.extra = [...(x.extra || []), ...v.sug.lines.map(({ why, ...l }) => l)]; renderAll(); }
+    else if (a === 'pvign') { const v = pvList().find(x => x.key === k); if (!v) return; const x = ed(k); x.ign = [...(x.ign || []), ...v.open.map(pvOddId)]; renderAll(); }
     else if (a === 'pvxdel') { const x = ed(k).extra || []; x.splice(+b.dataset.i, 1); renderAll(); }
     else if (a === 'pvldel') { if (b.dataset.xi != null) (ed(k).extra || []).splice(+b.dataset.xi, 1); else (ed(k).del = ed(k).del || {})[b.dataset.oi] = true; renderAll(); }
     else if (a === 'pvlback') { delete (ed(k).del || {})[b.dataset.oi]; renderAll(); }
     else if (a === 'pvlcopy') { const v = pvList().find(x => x.key === k), l = v && v.lines.find(x => b.dataset.xi != null ? x.xi === +b.dataset.xi : x.oi === +b.dataset.oi); if (!l) return; (ed(k).extra = ed(k).extra || []).push({ acc: l.acc, accD: l.accD, desc: l.desc, amtC: l.amtC, ...(l.proj != null ? { proj: l.proj } : {}) }); toast('Line copied — change it at the bottom of the voucher'); renderAll(); }
-    else if (a === 'pvlreset') { if (!confirm('Undo every change you made on this voucher (lines, payee, description, payment method)?')) return; ['lines', 'del', 'extra', 'payee', 'desc', 'pm'].forEach(x => delete ed(k)[x]); renderAll(); }
+    else if (a === 'pvlreset') { if (!confirm('Undo every change you made on this voucher (lines, payee, description, payment method)?')) return; ['lines', 'del', 'extra', 'ign', 'payee', 'desc', 'pm'].forEach(x => delete ed(k)[x]); renderAll(); }
     else if (a === 'pvclr') { PV.bus = {}; PV.pro = {}; PV.ps = {}; PV.fiuu = {}; PV.klia = {}; PV.fer = {}; PV.ktm = {}; PV.tbs = {}; PV.ed = {}; S.files = (S.files || []).filter(f => f.module !== 'V'); renderAll(); }
-    else if (a === 'pvdl') { const l = pvList().filter(v => !v.off), miss = l.filter(v => !v.doc).length, bad = l.filter(v => !v.ok).length; if (miss) { toast(`${miss} voucher(s) have no voucher no. — type the start number`, 'bad'); return; } const noAcc = l.filter(v => v.lines.some(x => !x.acc) || !v.payee).map(v => v.P.label); if (noAcc.length) { toast(`Account code / payee missing for: ${[...new Set(noAcc)].join(', ')} — fill them in Cash Book codes (or untick those vouchers)`, 'bad'); return; } if (bad && !confirm(`${bad} voucher(s) do not match their settlement total. Download anyway?`)) return; await busy('Building Import CashBook…', async () => saveBlob(`IMPORT CASHBOOK PV ${typeof cuToday === 'function' ? cuToday() : pvYYMM(l[0].date)}.xlsx`, await pvXlsx(l))); }
-    else if (a === 'pvcopy') { const t = pvTsv(pvList(), b.dataset.v, !!b.dataset.h); try { await navigator.clipboard.writeText(t); toast(`${b.dataset.v}: header + ${t.split('\n').length - 1} rows copied (columns A–AQ) — in AutoCount click Paste from Clipboard`); } catch (er) { toast('Clipboard blocked by the browser', 'bad'); } }
+    else if (a === 'pvdl') { const l = pvList().filter(v => !v.off), miss = l.filter(v => !v.doc).length, bad = l.filter(v => !v.ok).length, chk = l.filter(v => v.sug).length; if (miss) { toast(`${miss} voucher(s) have no voucher no. — type the start number`, 'bad'); return; } const noAcc = l.filter(v => v.lines.some(x => !x.acc) || !v.payee).map(v => v.P.label); if (noAcc.length) { toast(`Account code / payee missing for: ${[...new Set(noAcc)].join(', ')} — fill them in Cash Book codes (or untick those vouchers)`, 'bad'); return; } if ((bad || chk) && !confirm(`${[bad && `${bad} voucher(s) do not match their settlement total.`, chk && `${chk} voucher(s) have rows in the file you have not checked (orange box).`].filter(Boolean).join('\n')}\nDownload anyway?`)) return; await busy('Building Import CashBook…', async () => saveBlob(`IMPORT CASHBOOK PV ${typeof cuToday === 'function' ? cuToday() : pvYYMM(l[0].date)}.xlsx`, await pvXlsx(l))); }
+    else if (a === 'pvcopy') { const l = pvList(), t = pvTsv(l, b.dataset.v, !!b.dataset.h), chk = l.filter(v => !v.off && v.series === b.dataset.v && v.sug).length; if (chk && !confirm(`${chk} voucher(s) have rows in the file you have not checked (orange box). Copy anyway?`)) return; try { await navigator.clipboard.writeText(t); toast(`${b.dataset.v}: header + ${t.split('\n').length - 1} rows copied (columns A–AQ) — in AutoCount click Paste from Clipboard`); } catch (er) { toast('Clipboard blocked by the browser', 'bad'); } }
   });
   document.addEventListener('change', e => {
     const t = e.target, a = t.dataset.act, k = t.dataset.k; if (!a || !/^pv/.test(a)) return;
@@ -4137,7 +4208,7 @@ if (typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
       const patch = { [f]: val };
       if (f === 'acc') { const d = pvAccD(val); if (d) patch.accD = d; }
       if (f === 'accD') { const L = pvList().find(x => x.key === k), l = L && L.lines.find(x => t.dataset.xi != null ? x.xi === +t.dataset.xi : x.oi === +t.dataset.oi); if (l && l.acc && val) { const c = pvCfg(); (c.accts = c.accts || {})[l.acc] = val; pvSave(); } }
-      if (t.dataset.xi != null) { const X = ed(k).extra || [], j = +t.dataset.xi; if (X[j]) X[j] = { ...X[j], ...patch }; }
+      if (t.dataset.xi != null) { const X = ed(k).extra || [], j = +t.dataset.xi; if (X[j]) { X[j] = { ...X[j], ...patch }; if (f === 'acc' && val && X[j].odd) { const g = (pvList().find(x => x.key === k) || {}).grp, c = pvCfg(); (c.learn = c.learn || {})[g + '|' + pvLbl(X[j].oddT)] = val; pvSave(); } } }
       else { const L0 = (ed(k).lines = ed(k).lines || {}); L0[t.dataset.oi] = { ...(L0[t.dataset.oi] || {}), ...patch }; }
     }
     else if (a === 'pvhd') ed(k)[t.dataset.f] = clean(t.value);
@@ -5533,18 +5604,18 @@ function ktmReadSum(wb, fileName) {
   const ws = wb.worksheets.find(w => /bank in template ktm|tenang payment/i.test(w.name)) || wb.worksheets.find(w => { const h = hdr(w); return h.includes('REF') && h.includes('REF2') && h.includes('AMOUNT'); }); if (!ws) return null;
   const g = sheetGrid(ws).g, H = hdr(ws);
   const iR = H.indexOf('REF'), i2 = H.indexOf('REF2'), iD = H.indexOf('DATE'), iA = H.indexOf('AMOUNT'); if ([iR, i2, iA].some(i => i < 0)) return null;
-  const days = {}; let n = 0, tot = 0, sheetTot = null;
-  g.slice(1).forEach(r => {
+  const days = {}; let n = 0, tot = 0, sheetTot = null; const odd = [];
+  g.slice(1).forEach((r, i) => {
     if (/^TOTAL$/i.test(pvTxt(r[iA - 1]))) { sheetTot = cents(r[iA]); return; }
     const ref = pvTxt(r[iR]).trim(), p = pvTxt(r[i2]).toUpperCase().replace(/\s+/g, ' ').trim(), m = /^KTMTENG-(\d{2})(\d{2})(\d{2})$/i.exec(ref), ku = /^KTMTENG-KU(\d{2})(\d{2})(\d{2})\s*-\s*(\d{1,2})$/i.exec(ref);
-    if (!(m || ku) || !KTM_PRODS.includes(p)) return;
+    if (!(m || ku) || !KTM_PRODS.includes(p)) { if (typeof r[iA] === 'number' && cents(r[iA])) odd.push({ row: i + 2, t: [ref, p].filter(Boolean).join(' ') || r.map(pvTxt).find(x => x && !PV_NUMT.test(x)) || 'amount without a name', c: cents(r[iA]) }); return; }
     // KU catch-up rows (KOMUTER UTARA AMEND): KTMTENG-KU261130 - 16 = sales 16/11/2026 - 30/11/2026, one amount for the range
     const date = m ? { y: 2000 + +m[1], m: +m[2], d: +m[3] } : { y: 2000 + +ku[1], m: +ku[2], d: +ku[4] }, to = ku ? { y: 2000 + +ku[1], m: +ku[2], d: +ku[3] } : null;
     const k = ku ? 'R' + ref : dKey(date), D = days[k] = days[k] || (ku ? { date, to, ref, pay: null } : { date, pay: null });
     const pd = /^(\d{2})(\d{2})(\d{4})$/.exec(pvTxt(r[iD]).padStart(8, '0')); if (pd) D.pay = { y: +pd[3], m: +pd[2], d: +pd[1] };
     if (D[p] != null) D[p] += cents(r[iA]); else D[p] = cents(r[iA]); n++; tot += cents(r[iA]);
   });
-  return n ? { days: Object.values(days).sort((a, b) => dKey(a.date) - dKey(b.date)), file: fileName, tot, sheetTot } : null;
+  return n ? { days: Object.values(days).sort((a, b) => dKey(a.date) - dKey(b.date)), file: fileName, tot, sheetTot, odd } : null;
 }
 // one MPV per run of consecutive days (a weekend is paid together, like MPV01/2611 = 30/10 - 01/11)
 function pvKtmVouchers() {
@@ -5562,7 +5633,7 @@ function pvKtmVouchers() {
       if (d.warn) warn.push(`${dmyStr(d.date)}: ${d.warn}`);
     });
     const tot = lines.reduce((a, l) => a + l.amtC, 0);
-    return { key: `ktm|${dmyStr(from)}|${dmyStr(to)}`, grp: 'KTM', series: P.series, payee: P.payee, desc: `SALES [${(dd => dd.length ? rangeText(dd[0].date, dd[dd.length - 1].date) : rangeText(from, to))(days.filter(d => !d.to))}] - KTM/ETS/INTERCITY/OTHERS${days.some(d => d['KOMUTER UTARA'] != null) ? '/KOMUTER UTARA' : ''}`, from, to, lines, P, srcBank: tot, srcLbl: days.some(d => d.sum) ? 'KTM PAYMENT SUMMARY' : 'Revenue sharing reports', file: [...new Set(days.flatMap(d => d.files))].join(' + '), warn, ktmDays: days, payDate: (days.find(d => d.pay) || {}).pay || null };
+    return { key: `ktm|${dmyStr(from)}|${dmyStr(to)}`, grp: 'KTM', series: P.series, payee: P.payee, desc: `SALES [${(dd => dd.length ? rangeText(dd[0].date, dd[dd.length - 1].date) : rangeText(from, to))(days.filter(d => !d.to))}] - KTM/ETS/INTERCITY/OTHERS${days.some(d => d['KOMUTER UTARA'] != null) ? '/KOMUTER UTARA' : ''}`, from, to, lines, P, srcBank: tot + days.reduce((a, d) => a + (d.gap || 0), 0), srcLbl: days.some(d => d.sum) ? 'KTM PAYMENT SUMMARY' : 'Revenue sharing reports', file: [...new Set(days.flatMap(d => d.files))].join(' + '), warn, odd: days.flatMap(d => d.odd || []), ktmDays: days, payDate: (days.find(d => d.pay) || {}).pay || null };
   });
 }
 /* RCgen (Maybank bulk payment .txt — same layout and hash as your KTM RCgen file): per day ETS · INTERCITY · OTHERS · KOMUTER,
@@ -9718,7 +9789,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.62';
+const SE_VER = 'v1.63';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
