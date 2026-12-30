@@ -1785,7 +1785,7 @@ const DEF_SETK = {
     { code: 'KLASSSERVIS', label: 'KLASSERVIS', rc: 'KLS', mode: 'formula', rates: [9], formulaFirst: true, loan: { type: 'none' } },
     { code: 'PUJANGGA', label: 'PUJANGGA', rc: 'PJG', mode: 'formula', loan: { type: 'list', items: [['CHIN CHEE MING', 32, '2026-08-08', '2027-08-07', '710919105761'], ['AHMAD FUDHAIL', 32, '2026-09-07', '2027-09-06', '940404095035'], ['MOHAMAD AZHAR', 32, '2026-09-17', '2027-09-16', '930308146497'], ['MD FAKRULRAZEY', 32, '2026-09-17', '2027-09-16', '880506435457'], ['MOHD SAAD', 32, '2026-09-24', '2027-09-23', '850830025903']] } },
     { code: 'SUNLIGHT', label: 'SUNLIGHT', rc: 'SNL', mode: 'formula', loan: { type: 'list', items: [['ZAMZAIDDY', 32, '2026-08-08', '2027-08-07', '680803035525'], ['MOHD NAZRIN', 16, '2026-08-08', '2027-08-07', '880401145285'], ['MUHAMMAD NOR HAFIZI', 16, '2026-08-08', '2027-08-07', '890324065183'], ['MOHD HANAFI', 64, '2026-08-08', '2027-08-07', '841129086033'], ['AZHAR BIN ISMAIL', 32, '2026-08-12', '2027-08-11', '711123025437'], ['MOHD RADZUAN ', 32, '2026-09-07', '2027-09-06', '811001086053'], ['MOHD RIZAL', 32, '2026-09-07', '2027-09-06', '821118105325'], ['ISMAIL BIN BUDIN', 32, '2026-09-21', '2027-09-20', '620224715011'], ['AZHAN BIN AHMAD ZAHRI', 32, '2026-09-24', '2027-09-23', '750914025953'], ['MAZ RIZAN', 60, '2026-10-14', '2027-04-11', '800416105873'], ['KAMARUDDIN', 16, '2026-11-18', '2027-11-17', '550312085063'], ['KHARUDDIN', 32, '2026-11-18', '2027-11-17', '680513085903'], ['MOHD GHAZALI BIN HASAN', 30, '2026-11-26', '2027-05-24', '630817085915'], ['MOHD SOLEHIN BIN SALLEH', 16, '2026-11-26', '2027-11-25', '880421115585'], ['NORHISHAM BIN MOHD FAUZI', 30, '2026-12-08', '2027-06-05', '730619105709'], ['AHMAD NAZRI BIN JIDIN', 30, '2026-12-08', '2027-06-05', '700306055045']] } },
-    { code: 'YEWNITED', label: 'YEWNITED', rc: 'YTD', mode: 'formula', loan: { type: 'list', items: [['LAM CHEE WEI', 32, '2026-12-15', '2027-12-14', '750603145069'], ['HOW KOK WAI', 32, '2026-12-15', '2027-12-14', '870528565333']] } }
+    { code: 'YEWNITED', label: 'YEWNITED', rc: 'YTD', mode: 'formula', loan: { type: 'list', items: [['LAM CHEE WEI', 32, '2026-12-15', '2027-12-14', '750603145069'], ['WONG SOON NYEN', 32, '2026-12-21', '2027-12-20', '710125085367'], ['HOW KOK WAI', 32, '2026-12-28', '2027-12-27', '870528565333'], ['LOW YIT HENG', 32, '2026-12-28', '2027-12-27', '680803025407']] } }
   ],
   rcOrder: ['YTD', 'SNL', 'PJG', 'KLS', 'GBR', 'CET', 'GTK', 'EFX'],
   inbound: { comm: 5, disc: 35, round: 10, mode: 'promo' }
@@ -1797,7 +1797,16 @@ const K_INB_NORMAL = [50, 80, 100, 130, 160, 190, 210, 200, 250, 300];   // inbo
 function kLoanSeed(K) {
   // seed 3 (v1.41): name lists = the team's own settlement reports of 16/12/2026 (names, order, operator, RM/day) with the schedule's From/To/IC;
   // replaces older browser lists (blank rows, AHMAD NAZRI under GEMBIRACE, MOHAMMAD AZHAR, reordered); EFX old default loan → the new loan. Later edits / dropped reports stay.
-  if (K.loanSeed >= 3) return; K.loanSeed = 3;
+  // seed 4: YEWNITED only = the approved 28/12/2026 report (WONG from 21/12, LOW from 28/12, HOW refunded for 15-17/12 and deducted again from 28/12);
+  // end dates = start + 1 year like the other drivers, not in any schedule yet. A newer report already read keeps its names; only dates / IC are filled.
+  if (K.loanSeed === 3) {
+    K.loanSeed = 4; const o = K.ops.find(x => x.code === 'YEWNITED'), d = DEF_SETK.ops.find(x => x.code === 'YEWNITED').loan.items;
+    if (o && o.loan && o.loan.type === 'list') { const old = o.loan.items || [], hit = (a, b) => kIc(a[4]) && kIc(b[4]) ? kIc(a[4]) === kIc(b[4]) : kSameName(a[0], b[0]);
+      o.loan.items = (K.loanSrc || {}).YEWNITED > kTagKey('28122026') ? old.map(x => { const y = d.find(z => hit(x, z)); return y ? [x[0], x[1], ...y.slice(2)] : x; })
+        : [...d.map(x => [...x]), ...old.filter(x => clean(x[0]) && !d.some(y => hit(x, y)))]; }
+    DB.set('setK', K); return;
+  }
+  if (K.loanSeed >= 4) return; K.loanSeed = 4;
   DEF_SETK.ops.forEach(d => { const o = K.ops.find(x => x.code === d.code); if (!o) return; if (o.loanDays == null && d.loanDays) o.loanDays = d.loanDays;
     if (d.loan.type === 'list') o.loan = JSON.parse(JSON.stringify(d.loan));
     else if (d.loan.type === 'inst' && (!o.loan || o.loan.type !== 'inst' || +o.loan.total === 32777.78)) o.loan = JSON.parse(JSON.stringify(d.loan)); });
@@ -9789,7 +9798,7 @@ thead{display:table-header-group}tr{break-inside:avoid}
 })();
 
 /* ====================== version badge · new-version notice · drag overlay ====================== */
-const SE_VER = 'v1.66';
+const SE_VER = 'v1.67';
 // copies up to v101 only read "SE_VER = 'v<number>'": this marker makes them reload once into the v1.x scheme — keep it
 // const SE_VER = 'v102'
 const seN = v => { const m = /v(\d+)\.(\d+)/.exec(v); return m ? +m[1] * 1000 + +m[2] : 0; };
